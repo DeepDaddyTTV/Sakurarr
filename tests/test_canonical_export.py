@@ -133,7 +133,7 @@ def test_real_download_path_adds_metadata_before_placement_without_changing_page
     assert database.get_series(series["id"])["title"] == "Moon Hero Alternate"
 
 
-@pytest.mark.parametrize("content", ['{"version": 2}', '{"version": 1, "comic_series": {"Moon Hero": {"writers": "wrong type"}}}', 'not json'])
+@pytest.mark.parametrize("content", ['{"version": 2}', '{"version": 1, "comic_series": {"Moon Hero": {"writers": "wrong type"}}}', 'not json', '[]', 'null'])
 def test_bad_config_stops_before_any_pages_are_downloaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
     identities = registry(tmp_path)
     identities.path.write_text(content, encoding="utf-8")
