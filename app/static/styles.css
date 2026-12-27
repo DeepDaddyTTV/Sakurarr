@@ -2963,8 +2963,13 @@ input[type="checkbox"] {
 }
 
 @media (max-width: 360px) {
-  .series-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .refresh-button > span:last-child,
+  #optionsToggle > span:last-child {
+    display: none;
+  }
+
+  .topbar-actions .sync-badge {
+    white-space: nowrap;
   }
 
   .command-primary {
