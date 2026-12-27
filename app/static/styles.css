@@ -2347,6 +2347,7 @@ input[type="checkbox"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto auto auto;
+    align-content: start;
     grid-template-areas:
       "library"
       "command"
@@ -2802,22 +2803,36 @@ input[type="checkbox"] {
   }
 
   .app-frame[data-mobile-view="library"] .command-bar,
-  .app-frame[data-mobile-view="library"] #chaptersSection,
+  .app-frame[data-mobile-view="library"] #chaptersSection > :not(.notice-bar),
   .app-frame[data-mobile-view="library"] #toolsSection,
   .app-frame[data-mobile-view="queue"] #librarySection,
   .app-frame[data-mobile-view="queue"] #toolsSection,
   .app-frame[data-mobile-view="add"] #librarySection,
   .app-frame[data-mobile-view="add"] .command-bar,
-  .app-frame[data-mobile-view="add"] #chaptersSection,
+  .app-frame[data-mobile-view="add"] #chaptersSection > :not(.notice-bar),
   .app-frame[data-mobile-view="activity"] #librarySection,
   .app-frame[data-mobile-view="activity"] .command-bar,
-  .app-frame[data-mobile-view="activity"] #chaptersSection,
+  .app-frame[data-mobile-view="activity"] #chaptersSection > :not(.notice-bar),
   .app-frame[data-mobile-view="settings"] #librarySection,
   .app-frame[data-mobile-view="settings"] .command-bar,
-  .app-frame[data-mobile-view="settings"] #chaptersSection,
+  .app-frame[data-mobile-view="settings"] #chaptersSection > :not(.notice-bar),
   .app-frame[data-mobile-view="settings"] #toolsSection,
   .app-frame[data-mobile-view="settings"] .status-strip {
     display: none !important;
+  }
+
+  /* Keep the notice bar rendered while the rest of the queue is hidden. */
+  .app-frame:not([data-mobile-view="queue"]) #chaptersSection {
+    display: contents;
+  }
+
+  .notice-bar {
+    position: fixed;
+    right: 0;
+    bottom: calc(56px + env(safe-area-inset-bottom));
+    left: 0;
+    z-index: 80;
+    border-top: 1px solid var(--line-strong);
   }
 
   .app-frame[data-mobile-view="add"] .utility-rail .activity-panel,

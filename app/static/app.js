@@ -1262,6 +1262,7 @@ async function openLocalImport() {
   clearSearchPreview({ resetDraft: true });
   setSidebarMode("local-import");
   renderAll();
+  if (window.matchMedia("(max-width: 1019px)").matches) setMobileView("add");
   await browseLocalFolders();
 }
 
@@ -2836,11 +2837,6 @@ function setMobileView(view) {
   }
   if (state.mobileView === "settings") toggleOptionsPanel(false);
   state.mobileView = view;
-  if (view === "add" && state.sidebarMode !== "discover") {
-    resetDiscoverDraft();
-    setSidebarMode("discover");
-    renderSidebar();
-  }
   syncMobileView();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -2850,7 +2846,13 @@ function initMobileNavigation() {
   $("#mobileDock")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-mobile-view]");
     if (!button) return;
-    setMobileView(button.dataset.mobileView);
+    const view = button.dataset.mobileView;
+    if (view === "add" && state.sidebarMode !== "discover") {
+      resetDiscoverDraft();
+      setSidebarMode("discover");
+      renderSidebar();
+    }
+    setMobileView(view);
   });
 }
 
@@ -2862,15 +2864,14 @@ function toggleOptionsPanel(forceOpen) {
   panel.classList.toggle("hidden", !isOpen);
   panel.setAttribute("aria-hidden", String(!isOpen));
   $("#optionsToggle").setAttribute("aria-expanded", String(isOpen));
-  if (window.matchMedia("(max-width: 1019px)").matches) {
-    if (isOpen && state.mobileView !== "settings") {
-      state.mobileSettingsPreviousView = state.mobileView;
-      state.mobileView = "settings";
-    } else if (!isOpen && state.mobileView === "settings") {
-      state.mobileView = state.mobileSettingsPreviousView || "library";
-    }
-    syncMobileView();
+  // Track this at every width so rotating or resizing cannot strand the mobile layout.
+  if (isOpen && state.mobileView !== "settings") {
+    state.mobileSettingsPreviousView = state.mobileView;
+    state.mobileView = "settings";
+  } else if (!isOpen && state.mobileView === "settings") {
+    state.mobileView = state.mobileSettingsPreviousView || "library";
   }
+  syncMobileView();
 }
 
 function setSettingsFullView(expanded) {
@@ -3651,6 +3652,7 @@ $("#addSeriesMenu").addEventListener("click", async (event) => {
     clearSearchPreview({ resetDraft: true });
     setSidebarMode("reading-list-import");
     renderAll();
+    if (window.matchMedia("(max-width: 1019px)").matches) setMobileView("add");
     return;
   }
   setSidebarMode("discover");
