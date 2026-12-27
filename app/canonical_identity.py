@@ -40,7 +40,7 @@ class CanonicalIdentities:
             registry = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ValueError("The canonical identity file cannot be read; download export stopped.") from exc
-        if registry.get("version") != 1 or not isinstance(registry.get("comic_series"), dict):
+        if not isinstance(registry, dict) or registry.get("version") != 1 or not isinstance(registry.get("comic_series"), dict):
             raise ValueError("Unsupported canonical identity file; download export stopped.")
 
         profiles = registry["comic_series"]
