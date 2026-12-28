@@ -1078,7 +1078,7 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
         store.clear_publication_info(series_id)
         run_in_background(refresh_publication_info(series_id))
     if data["source_url"] and any(
-        data[name] != existing.get(name) for name in ("source_url", "backup_source_urls")
+        data[name] != existing.get(name) for name in ("source_url", "backup_source_urls", "preferred_translator")
     ):
         # Chapters keep the address of the old source until a scan. A paused series only
         # gets the new addresses, without queueing anything.

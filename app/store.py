@@ -23,7 +23,6 @@ MAX_STORED_EVENTS = 10_000
 EVENT_PRUNE_INTERVAL = 250
 REMOVED_FROM_QUEUE = "Removed from the queue."
 FILE_GONE = "The file is no longer on disk."
-GONE_EVERYWHERE = "The file is no longer on disk, and the current sources do not have this chapter."
 SERIES_COUNTS = """
     COUNT(c.id) AS chapter_count,
     SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
@@ -718,21 +717,22 @@ class Store:
                 self._touch_chapters(series_id)
         return changed
 
-    def stop_wanting(self, series_id: int, chapter_ids: list[int]) -> int:
-        """Stop monitoring lost chapters that no current source has. Monitoring one again sticks."""
-        changed = 0
+    def remove_unlisted(self, series_id: int, chapters: list[dict[str, Any]]) -> int:
+        """Forget wanted chapters without a file, unless something else changed them meanwhile."""
+        removed = 0
         with self._lock, self._conn:
-            for chapter_id in chapter_ids:
-                changed += self._conn.execute(
+            for item in chapters:
+                removed += self._conn.execute(
                     """
-                    UPDATE chapters SET monitored = 0, error = ?
-                    WHERE id = ? AND series_id = ? AND status = 'skipped' AND error = ?
+                    DELETE FROM chapters
+                    WHERE id = ? AND series_id = ? AND status = ?
+                      AND status IN ('pending', 'failed', 'skipped')
                     """,
-                    (GONE_EVERYWHERE, chapter_id, series_id, FILE_GONE),
+                    (item["id"], series_id, item["status"]),
                 ).rowcount
-            if changed:
+            if removed:
                 self._touch_chapters(series_id)
-        return changed
+        return removed
 
     def link_files(self, series_id: int, files: list[dict[str, Any]]) -> int:
         """Point chapters at files found on disk, unless something else changed them meanwhile."""

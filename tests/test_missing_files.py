@@ -200,24 +200,50 @@ def test_file_that_comes_back_is_noticed(library: Path) -> None:
     assert statuses(series_id) == {"1": "downloaded"}
 
 
-def test_lost_chapters_that_no_current_source_has_are_no_longer_wanted(
+def test_wanted_chapters_that_are_not_on_the_list_and_have_no_file_are_forgotten(
     library: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    series_id = add_files(library, "A", 1, 2)
+    series_id = add_files(library, "A", 1, 2, 3, 4)
     add_files(library, "B", 1)
-    main.store._conn.execute(
-        "UPDATE chapters SET source_url = 'https://manhwaz.com/a/' || chapter_key WHERE series_id = ?", (series_id,)
-    )
+    rows = {item["chapter_key"]: item["id"] for item in main.store.list_chapters(series_id)}
+    main.store._conn.execute("UPDATE chapters SET cbz_path = NULL, downloaded_at = NULL WHERE id = ?", (rows["4"],))
+    main.store.set_chapter_status(rows["4"], "failed", error="404")
+    for number in (1, 2):
+        (library / "A" / f"{number}.cbz").unlink()
     fake_scan(monkeypatch, [chapter(2, url="https://weebcentral.com/chapters/A-2")])
-    shutil.rmtree(library / "A")
 
     request("POST", f"/api/series/{series_id}/check")
 
-    assert statuses(series_id) == {"1": "skipped", "2": "skipped"}
-    assert [item["chapter_key"] for item in main.store.list_wanted()] == ["2"]
+    # 1 and 4 are on no list and have no file. 3 is on no list either, but its file is kept.
+    assert statuses(series_id) == {"2": "skipped", "3": "downloaded"}
+    assert (library / "A" / "3.cbz").exists()
 
-    # A person's own choice to monitor it again is kept.
-    [old] = [item for item in main.store.list_chapters(series_id) if item["chapter_key"] == "1"]
-    main.store.set_chapters_monitored([old["id"]], True)
+
+def test_nothing_is_forgotten_when_a_source_does_not_answer(
+    library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def discover(url: str, **_: object) -> tuple[str, list[dict[str, object]]]:
+        if "backup" in url:
+            raise ValueError("offline")
+        return url, [chapter(2)]
+
+    monkeypatch.setattr(scraper, "discover_chapters", discover)
+    series_id = add_series(backup_source_urls=["https://weebcentral.com/series/backup"])
+    [row] = main.store.upsert_chapters(series_id, [chapter(1)], "pending")
+    main.store.set_chapter_status(row["id"], "failed", error="404")
     request("POST", f"/api/series/{series_id}/check")
-    assert {item["chapter_key"] for item in main.store.list_wanted()} == {"1", "2"}
+    assert statuses(series_id) == {"1": "failed", "2": "downloaded"}
+
+
+def test_new_chapters_use_a_file_that_is_already_there(
+    library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main.store.set_setting("default_naming_format", "{SeriesName} - Ch. {ChapterNumberPadded}")
+    series_id = add_series("A", folder=str(library / "A"))
+    (library / "A").mkdir(parents=True)
+    write_comic(library / "A" / "A - Ch. 0001.cbz", "A", "1")
+    before = (library / "A" / "A - Ch. 0001.cbz").read_bytes()
+    fake_scan(monkeypatch, [chapter(1), chapter(2)])
+    request("POST", f"/api/series/{series_id}/check")
+    assert statuses(series_id) == {"1": "downloaded", "2": "downloaded"}
+    assert (library / "A" / "A - Ch. 0001.cbz").read_bytes() == before
