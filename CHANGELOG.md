@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.11.0
+
+### Added
+
+- **Library import** lists every folder of CBZ files that is not in your library. Each one comes with a suggested series, its source, and how many of its chapters you have. Pick the ones you want and import them together. Your files are never moved, renamed or changed.
+- If Sakurarr is not certain which series a folder is, it waits for you. Choose from the possible matches, search by title or link, import the files without a source, or hide the folder.
+- An import shows how many files have been read and how long is left. Nothing is downloaded until a series' files are read, and missing chapters are only downloaded if you ask for it.
+- Sakurarr checks the library folders every 6 hours for files you added, renamed or removed yourself. Settings has a new part for this, **Library folders**: how often to check, and what to do with new folders, new files and missing files. New folders can be imported automatically when the match is certain.
+- A series page shows when its folder has files that belong to no chapter. **Match files** lets you choose the chapter for each one, also for a file that holds several chapters.
+- History can show folder changes only, and the menu shows how many folders are not in your library.
+
+### Changed
+
+- Files are linked to chapters by the chapter number in their name, so names from other apps work too. Before, only the exact name from the naming format was linked.
+- Each file is opened once and then remembered, so scans of large folders are much faster.
+- Reading lists and picking a folder by hand are still in Library import, as buttons at the top.
+
+### Fixed
+
+- Editing a series no longer changes its folder when the folder name has two spaces in a row.
+- History no longer calls chapters that were taken off the list "Removed from queue".
+
 ## 2.10.7
 
 ### Fixed

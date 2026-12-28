@@ -24,7 +24,7 @@ It runs in Docker and works like Sonarr.
 - **Finds series.** Search by title, or paste a link from any of the 31 supported sites.
 - **Keeps up by itself.** Every monitored series is checked once a day, and new chapters download on their own.
 - **Fills the gaps.** A backup source steps in when the main one is down or misses a chapter.
-- **Takes what you have.** Import folders of CBZ files, or a reading list from AniList, MyAnimeList and others.
+- **Takes what you have.** Finds the series folders already on your disk and matches them for you. Or import a reading list from AniList, MyAnimeList and others.
 - **Fits your reader.** The files open in Kavita, Komga and any other app that reads CBZ.
 
 ## Install
