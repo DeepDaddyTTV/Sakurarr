@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.4
+
+- Covers load without waiting for Jikan, a slower artwork service that delayed each series by about 20 seconds when it was down. It is now asked only when no other source has a cover, or when you change a poster, and skipped for 10 minutes after it fails.
+- Covers are looked up two at a time instead of one.
+
 ## 2.7.3
 
 ### After you update

@@ -421,7 +421,7 @@ async def get_meta() -> dict[str, Any]:
 
 
 @app.get("/api/artwork")
-async def get_artwork(title: str, source_url: str) -> dict[str, Any]:
+async def get_artwork(title: str, source_url: str, more_choices: bool = False) -> dict[str, Any]:
     cleaned_title = " ".join(str(title or "").strip().split())
     cleaned_url = str(source_url or "").strip()
     if not cleaned_title or not cleaned_url.startswith(("http://", "https://")):
@@ -430,7 +430,7 @@ async def get_artwork(title: str, source_url: str) -> dict[str, Any]:
             "hero_image_url": "",
             "poster_choices": [],
         }
-    return await scraper.resolve_series_artwork(cleaned_title, cleaned_url)
+    return await scraper.resolve_series_artwork(cleaned_title, cleaned_url, more_choices=more_choices)
 
 
 @app.get("/api/source-options")

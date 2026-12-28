@@ -160,7 +160,9 @@ const themeLabels = {
 };
 const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 let noticeTimer = null;
-let artQueue = Promise.resolve();
+// Look up two covers at a time, so one slow answer does not hold up the rest.
+const artQueues = [Promise.resolve(), Promise.resolve()];
+let nextArtQueue = 0;
 let refreshInProgress = null;
 let chapterRequest = 0;
 let readingListPreviewId = 0;
@@ -256,14 +258,16 @@ function normalizeSeriesKey(value) {
 }
 
 function enqueueArtTask(task) {
-  artQueue = artQueue
+  const index = nextArtQueue;
+  nextArtQueue = (nextArtQueue + 1) % artQueues.length;
+  artQueues[index] = artQueues[index]
     .catch(() => undefined)
     .then(async () => {
       const result = await task();
       await wait(360);
       return result;
     });
-  return artQueue;
+  return artQueues[index];
 }
 
 function getArtworkForSeries(series) {
@@ -314,7 +318,7 @@ function buildArtEntry(payload, existing = null) {
     cover_image_url: coverImageUrl,
     hero_image_url: heroImageUrl,
     pictures_hydrated: true,
-    lookup_complete: true,
+    lookup_complete: payload?.lookup_complete !== false,
     poster_choices: dedupePosterChoices(
       hasFreshChoices
         ? [
@@ -344,7 +348,7 @@ function artworkChoiceCount(art) {
 }
 
 async function fetchSeriesArtwork(series, options = {}) {
-  const { forceRefresh = false } = options;
+  const { forceRefresh = false, moreChoices = false } = options;
   const cacheKey = normalizeSeriesKey(series.title);
   const cached = state.seriesArt[cacheKey];
   if (cached && !forceRefresh) {
@@ -355,6 +359,7 @@ async function fetchSeriesArtwork(series, options = {}) {
     title: String(series?.title || ""),
     source_url: String(series?.source_url || ""),
   });
+  if (moreChoices) params.set("more_choices", "true");
   const resolved = await api(`${ARTWORK_API_PATH}?${params.toString()}`);
   if (!resolved?.cover_image_url && !(resolved?.poster_choices || []).length) {
     return cached || null;
@@ -402,7 +407,8 @@ async function openPosterPicker(selected) {
     let art = getArtworkForSeries(selected);
     if (!art || (!art.lookup_complete && artworkChoiceCount(art) < MIN_POSTER_CHOICES)) {
       art = await fetchSeriesArtwork(selected, {
-        forceRefresh: !art || (!art.lookup_complete && artworkChoiceCount(art) < MIN_POSTER_CHOICES),
+        forceRefresh: true,
+        moreChoices: true,
       });
     }
     const latest = art || getArtworkForSeries(selected);

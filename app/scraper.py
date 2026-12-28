@@ -69,6 +69,8 @@ IMAGE_MEDIA_TYPES = {
     "bmp": "image/bmp",
 }
 JIKAN_REQUEST_GAP_SECONDS = 1.25
+JIKAN_TIMEOUT_SECONDS = (4, 10)  # connect, read
+JIKAN_RETRY_AFTER_SECONDS = 60 * 10
 PRIMARY_SOURCE_SEARCH_DOMAINS = {"weebcentral.com", "mangack.com"}
 
 SERIES_ART_META_SELECTORS = (
@@ -267,6 +269,7 @@ class ArtworkMetadata:
 ARTWORK_RESPONSE_CACHE: dict[tuple[str, str], tuple[float, dict[str, object]]] = {}
 JIKAN_REQUEST_LOCK: asyncio.Lock | None = None
 JIKAN_LAST_REQUEST_AT = 0.0
+JIKAN_UNAVAILABLE_UNTIL = 0.0
 
 
 async def fetch_html(url: str) -> str:
@@ -577,7 +580,7 @@ def fetch_jikan_json_with_requests(path: str, params: dict[str, object] | None =
             "Accept": "application/json",
             "User-Agent": HEADERS["User-Agent"],
         },
-        timeout=30,
+        timeout=JIKAN_TIMEOUT_SECONDS,
         allow_redirects=True,
     )
     response.raise_for_status()
@@ -1356,9 +1359,17 @@ async def search_mangadex_cover_art(title: str, source_url: str, limit: int = 8)
     return dedupe_urls(curated_urls)[:limit]
 
 
-async def resolve_series_artwork(title: str, source_url: str) -> dict[str, object]:
+async def resolve_series_artwork(
+    title: str,
+    source_url: str,
+    *,
+    more_choices: bool = False,
+) -> dict[str, object]:
+    """Find a cover. `more_choices` also asks the slower Jikan service for other posters."""
+    global JIKAN_UNAVAILABLE_UNTIL
+
     cached = get_cached_artwork(title, source_url)
-    if cached is not None:
+    if cached is not None and (cached["lookup_complete"] or not more_choices):
         return cached
 
     source_choices: list[str] = []
@@ -1387,15 +1398,19 @@ async def resolve_series_artwork(title: str, source_url: str) -> dict[str, objec
         kitsu_result.poster_choices,
     )
 
-    if len(poster_choices) < ARTWORK_MIN_POSTER_CHOICES:
+    has_enough = len(poster_choices) >= (ARTWORK_MIN_POSTER_CHOICES if more_choices else 1)
+    lookup_complete = len(poster_choices) >= ARTWORK_MIN_POSTER_CHOICES
+    if not has_enough and monotonic() >= JIKAN_UNAVAILABLE_UNTIL:
         try:
             jikan_result = await search_jikan_artwork(
                 title,
                 source_url,
                 limit=max(ARTWORK_MIN_POSTER_CHOICES, 8),
             )
+            lookup_complete = True
         except Exception:
             jikan_result = ArtworkMetadata()
+            JIKAN_UNAVAILABLE_UNTIL = monotonic() + JIKAN_RETRY_AFTER_SECONDS
         poster_choices = merge_artwork_choices(
             [source_cover],
             anilist_result.poster_choices,
@@ -1420,6 +1435,7 @@ async def resolve_series_artwork(title: str, source_url: str) -> dict[str, objec
         "cover_image_url": cover_image_url,
         "hero_image_url": hero_image_url or cover_image_url,
         "poster_choices": poster_choices,
+        "lookup_complete": lookup_complete,
     })
 
 
