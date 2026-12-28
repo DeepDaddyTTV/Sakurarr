@@ -8,3 +8,6 @@ manga/
 .git/
 .gitignore
 README.local.md
+docs/
+tests/
+.github/
