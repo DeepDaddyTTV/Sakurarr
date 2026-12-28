@@ -69,11 +69,11 @@ Supported environment variables:
 - `TCB_SCHEDULER_INTERVAL_HOURS`: How often the background scheduler wakes up to look for due series, in hours. Default: `1`.
 - `AUTH_USERNAME` and `AUTH_PASSWORD`: Set both to require a sign-in. Leave both unset if a proxy already protects the app. Use HTTPS, because browsers send the password with every request. Default: no sign-in.
 - `TCB_REQUEST_DELAY`: Delay between source requests, in seconds. Default: `0.8`.
-- `APP_VERSION`: Version label shown in the footer. The GitHub image pipeline reads the release version from the root `VERSION` file.
+- `APP_VERSION`: Version shown on the System page. The GitHub image pipeline reads the release version from the root `VERSION` file.
 
 Downloads interrupted by a container or host restart, and chapters still waiting in the queue, continue when the app starts again.
 
-Reading lists can be imported from the add-series menu using CSV, JSON, or XML exports from Atsumaru, MyAnimeList, AniList, Kenmei, MangaUpdates, Kitsu, or Comick. Public AniList lists can also be imported by username. Imported titles remain paused until a supported chapter source is added in their settings; the import preserves list status and reading progress and never asks for provider credentials.
+Reading lists can be imported from the Library import page using CSV, JSON, or XML exports from Atsumaru, MyAnimeList, AniList, Kenmei, MangaUpdates, Kitsu, or Comick. Public AniList lists can also be imported by username. Imported titles stay unmonitored until a supported chapter source is added with Edit; the import preserves list status and reading progress and never asks for provider credentials.
 
 ## Supported Sites
 
@@ -117,6 +117,17 @@ If a supported site changes its markup or introduces stricter bot protection, th
 
 Title search checks WeebCentral and Mangack first for fast broad coverage. It only queries the remaining searchable providers when those two return no matches.
 
+## Pages
+
+The app is laid out like Sonarr, with one page per job:
+
+- **Series**: the library as posters or a table, with sorting, filters and a Select mode for changing several series at once. The bar under each cover shows its state: up to date, complete, missing, or downloading.
+- **Add new** and **Library import**: bring in a new series, folders you already have, or a reading list.
+- **Wanted**: every monitored chapter that has no file, across the library, with the reason.
+- **Queue** and **History**: what is downloading now, and what happened before.
+- **Settings**: naming, metadata, the daily check, reader links and the theme.
+- **System**: problems that need attention, the daily check, backup and restore.
+
 ## Add a Series
 
 Paste a supported series URL such as:
@@ -143,33 +154,37 @@ https://weebcentral.com/series/01J76XY7EBJ4EG5QDZJYFTF8K8/Ao-No-Exorcist
 
 You can also paste a chapter URL; the app will try to resolve it back to the parent series page when that site exposes enough structure to do so.
 
-Fields:
+Open `Add new` and search by title, or paste one of these links. A title found on several sites is shown once, and the sites you do not pick are kept as backup sources.
 
-- `Source URL`: Primary series page checked first.
-- `Backup source URLs`: Optional alternate supported series pages, one per line. The primary source wins when both sites list the same chapter; backups fill missing chapters and take over when the primary cannot be reached or parsed.
-- `Preferred translator`: For Atsumaru series, scan the source to list available translator groups and choose the preferred group. If it has no translation for a chapter, Atsumaru's recommended group is used for that chapter.
-- `Metadata provider override`: Use the global AniList, MangaUpdates, or Atsumaru default, or choose a different provider for this series. Metadata matching does not replace or change the configured source pages.
-- `Library title`: Used for chapter file names when the source title is missing.
-- `Folder`: Select a destination under a configured root such as `/manga` or `/manhwa`. Leave the title portion unchanged to use the library title.
-- `Daily scan time`: One global time for checking every monitored series, configured in Settings. Defaults to 8:00 PM Eastern Time.
-- `Download all found chapters`: If enabled, all discovered chapters are queued immediately. If disabled, currently published chapters are scanned into the chapter list without downloading.
-- `Monitor new chapters`: If enabled, future scans queue newly discovered chapters automatically.
+Options when adding or editing a series:
 
-## Select Chapters
+- `Root folder`: A configured root such as `/manga` or `/manhwa`. The series gets its own folder inside it.
+- `Monitor`: `All chapters` downloads everything, `New chapters only` lists older chapters without downloading them, and `None` only lists chapters.
+- `Source`: The series page checked first.
+- `Backup sources`: Other supported pages, one per line. The main source wins when both list the same chapter; backups fill missing chapters and take over when the main one cannot be read.
+- `Preferred translator`: For Atsumaru sources. Chapters this group did not translate use Atsumaru's own choice.
+- `Metadata match`: The AniList, MangaUpdates or Atsumaru entry for the series. It does not change where chapters come from.
+- `Naming format`: Leave it blank to use the default.
+- `Download missing chapters now`: When it is off, missing chapters wait for the next daily check.
 
-Leave `Download all found chapters` off when you want to pick specific chapters. After the scan completes, open the series, select the chapters you want, and use `Queue selected`.
+## Monitoring
 
-Each series card also has a `Monitor` checkbox. Turn it on to keep checking for new chapters; turn it off when you only want manual scans.
+The bookmark beside a series, a group of chapters or one chapter turns monitoring on or off. Hold Shift to change a range of chapters.
 
-Series settings include a `Clear index and rescan` control for repairing a bad match or source. By default it removes the stored chapter index and immediately rescans while preserving existing CBZ files. An explicit checkbox is required to permanently delete the CBZ files recorded for that series; those chapters are then downloaded again.
+- A daily check runs for every monitored series, at 8:00 PM Eastern time unless you change it in Settings. It downloads monitored chapters that have no file yet.
+- Unmonitored chapters are never downloaded on their own and do not count as missing.
+- Checking an unmonitored series by hand lists its new chapters without downloading them.
+- Failed chapters, and chapters you removed from the queue, stay in Wanted until you download them again or stop monitoring them.
+
+`Clear chapter list and rescan`, in Edit, repairs a bad match or source. It keeps your CBZ files unless you tick the box to delete them; deleted chapters are then downloaded again.
 
 ## Naming Formats
 
-Open the options menu in the web app to set the default CBZ naming format for every series. Each series card also has a `Naming format` field; leave it blank to use the default, or set a series-specific override.
+Set the default CBZ naming format in Settings. A series can have its own format in Edit.
 
-The same global settings panel selects AniList, MangaUpdates, or Atsumaru as the default metadata provider. Individual series may inherit that default or override it without changing their primary or backup source URLs.
+Settings also selects AniList, MangaUpdates, or Atsumaru as the default metadata provider. Individual series may inherit that default or override it without changing their primary or backup source URLs.
 
-The settings drawer also includes full-library JSON export/import controls. Import replaces the existing library, chapter index, activity history, and saved settings, so it works best for backups or sharing a full curated library state. The library being replaced is saved to `/data/backups` first, and the last 10 copies are kept.
+The System page can download the whole library as one JSON file and restore it. Restoring replaces the existing library, chapter index, activity history, and saved settings, so it works best for backups or sharing a full curated library state. The library being replaced is saved to `/data/backups` first, and the last 10 copies are kept.
 
 Default:
 
@@ -214,7 +229,16 @@ Unknown variables are ignored. File names are sanitized before writing to the ma
 - `POST /api/series/{series_id}/naming-format`
 - `POST /api/series/{series_id}/queue-chapters`
 - `POST /api/chapters/{chapter_id}/retry`
+- `POST /api/chapters/queue`
+- `POST /api/chapters/monitor`
+- `GET /api/wanted`
+- `GET /api/queue`
+- `POST /api/queue/remove`
 - `GET /api/events`
+- `GET /api/discover?query=...`
+- `GET /api/status`
+- `GET /api/system`
+- `POST /api/system/scan`
 
 ## Notes
 

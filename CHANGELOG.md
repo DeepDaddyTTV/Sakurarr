@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.8.0
+
+### A new layout
+
+- Sakurarr now works like Sonarr v5: a menu on the left, a toolbar for each page, and one page per job. On phones the menu slides out.
+- The library is a wall of posters, or a table, with sorting, filters and a Select mode for changing several series at once.
+- Each series has its own page, with chapters in groups of 50 that fold.
+- Add new searches by title or link. The same title on several sites is one result, and the other sites become backup sources.
+- One Monitor menu (all chapters, new chapters only, none) replaces two separate checkboxes.
+- Wanted lists every missing chapter in the library with the reason. Queue, History and System have their own pages, and System lists problems that need attention.
+
+### New
+
+- Monitor a single chapter, a group or a range.
+- Remove chapters from the queue, including the one downloading.
+- See page progress while a chapter downloads.
+- Ongoing and Ended labels, looked up on AniList, MangaUpdates or Atsumaru once a week.
+- Download a chapter again. The current file stays until the new one is complete.
+
+### Changed
+
+- Chapters you never chose to download no longer count as missing. "Download missing" now fetches only monitored chapters.
+- Checking an unmonitored series by hand lists new chapters without downloading them.
+- Monitored chapters without a file are downloaded at the next daily check, except failed ones and those you removed from the queue.
+- An old error disappears when you change a series' source.
+
+### After you update
+
+- The database is upgraded automatically. A copy of the old one is saved first as `backups/app-before-2.8.0.db` in the data folder. Library exports made by this version cannot be imported into older versions.
+
 ## 2.7.4
 
 - Covers load without waiting for Jikan, a slower artwork service that delayed each series by about 20 seconds when it was down. It is now asked only when no other source has a cover, or when you change a poster, and skipped for 10 minutes after it fails.
