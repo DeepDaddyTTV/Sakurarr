@@ -3,26 +3,46 @@ description: Bring in folders of CBZ files or a reading list from another site.
 ---
 **Library import** brings in what you already have: folders of CBZ files, or a reading list from another site.
 
-{% include shot.html name="import" alt="Library import, with Folders on disk on the left and Reading list on the right." %}
+{% include shot.html name="import" alt="Library import, a table of folders that are not in the library, each with a suggested series and how many chapters you have." %}
 
 ## Folders on disk
 
-The folder has to be inside one of your library folders, with the CBZ files directly in it.
+Sakurarr looks through your library folders for CBZ files. Every folder that is not in your library yet is listed, with the series it most likely is.
 
-1. Open **Library import** and press **Browse folders**.
-2. Open the folder of one series, then press **Import this folder**.
-3. Check the title. To keep getting new chapters, paste a link to the series under **Source link**.
-4. Press **Import series**.
+1. Open **Library import**. Folders with a certain match are ticked.
+2. Check the series beside each folder. Press the pencil to pick another one.
+3. Under **Monitor**, choose which chapters to follow.
+4. To fill the gaps as well, tick **Also download the missing chapters** at the bottom.
+5. Press **Import**.
 
-The series page opens with every chapter marked **CBZ**. The files are not moved or changed, unless you tick **Rename the files with this naming format**.
+You can leave the page while the files are read. Nothing is downloaded for a series until that is done. Your files are never moved, renamed or changed.
 
-If Sakurarr refuses a folder, the message names the file. Usually a CBZ is damaged or has no images, or two files have the same chapter number.
+If you do not tick the box, chapters that are not in the folder are listed as **Missing** and wait for you. New chapters are still downloaded.
+
+### If a folder says "possible matches" or "No match found"
+
+Sakurarr picks a series only when the title is the same and at least 9 out of 10 files are on the source's list. Otherwise it waits. Press **Choose** or **Search** to:
+
+- pick a series from the list, which shows how many of your files fit
+- search by another title, or paste a link to the series
+- import the files without a source, which lists them but never downloads anything
+- hide the folder. Choose **Hidden folders** at the top right to see it again
+
+### Names Sakurarr understands
+
+A file is linked by the chapter number in its name, such as `Title 012.cbz`, `Title c012.cbz`, `Title - Chapter 12.cbz` or `Title Season 2 Ch. 5.cbz`. The CBZ files have to be directly in the series' folder.
+
+Files without a clear chapter number, such as volumes, extras or two chapters in one file, are not guessed. See [Files without a chapter](library.html#files-without-a-chapter).
+
+### Pick a folder by hand
+
+Press **Browse folders** at the top, open the folder of one series, then press **Import this folder**. Here you can also rename the files with your naming format.
 
 ## Reading list
 
 Sakurarr reads lists from AniList, MyAnimeList, MangaUpdates, Atsumaru, Kenmei, Kitsu and Comick. It never asks for your password there.
 
-1. Enter a public AniList username and press **Import list**. For any other site, export your list there and upload the CSV, JSON or XML file.
+1. Press **Reading list** at the top. Enter a public AniList username and press **Import list**. For any other site, export your list there and upload the CSV, JSON or XML file.
 2. Untick the titles you do not want, then press **Find sources**.
 3. Check the source beside each title. Choose **Another link** to paste your own.
 4. Press the **Add** button at the bottom.

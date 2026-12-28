@@ -10,6 +10,16 @@ description: What each option on the Settings page does.
 - **Naming format:** what new CBZ files are called. See [Naming formats](naming.html).
 - **Root folders:** where files go. These are set in Docker. See [Docker settings](docker-settings.html).
 
+## Library folders
+
+Sakurarr looks through your library folders for files you add, rename or remove yourself.
+
+- **Check the folders:** every 6 hours, every hour, once a day, or only when you press **Check folders now** in Library import. Only file names are compared, so a check is quick.
+- **When a new series folder appears:** list it in [Library import](library-import.html), or import it if the match is certain. An automatic import does not download missing chapters.
+- **When a chapter's file is gone:** list it as missing, or stop monitoring the chapter. It is never downloaded again without asking.
+- **When a new file appears in a series:** link it to its chapter, or list it and let you choose. Files named with the series' naming format are always linked.
+- **Show the number of new folders in the menu:** the amber number beside Library import.
+
 ## Sources and metadata
 
 - **Default metadata:** AniList, MangaUpdates or Atsumaru. It provides names, covers, and Ongoing or Ended. A series can use a different one in **Edit**.

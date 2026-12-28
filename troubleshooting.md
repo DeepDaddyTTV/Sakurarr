@@ -35,7 +35,7 @@ Failed chapters are not tried again by themselves, unless a check finds them at 
 
 If a drive was disconnected, connect it again. A scan changes nothing while a drive looks offline.
 
-If only some files are gone, the next scan lists those chapters as **Missing** and gives the reason. They are not downloaded again on their own. Use **Download missing** on the series page, or the arrows beside one chapter. If a file comes back under its usual name, the next scan links it again.
+If only some files are gone, the next scan lists those chapters as **Missing** and gives the reason. They are not downloaded again on their own. Use **Download missing** on the series page, or the arrows beside one chapter. If a file comes back, the next check links it again, also under another name with the same chapter number.
 
 ## The wrong chapters are listed
 

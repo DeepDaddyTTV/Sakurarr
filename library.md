@@ -48,6 +48,10 @@ Chapters are in groups of 50 that open and close. The status of each one is **CB
 - **Old files:** tick the box and save to find chapters in the series' folder that are not on the source's list. You see the files first, and nothing is deleted until you confirm.
 - **Clear chapter list and rescan:** forgets the chapters and reads the source again. Use it after fixing a wrong source. Your files stay on disk unless you tick the box.
 
+## Files without a chapter
+
+A note on the series page tells you when its folder has files that belong to no chapter. Press **Match files**, choose the chapter for each file, then press **Link**. You can also add a file as a new chapter, or leave it alone. Nothing is renamed or deleted.
+
 ## Delete a series
 
 **Delete** removes the series, its chapter list and its history from Sakurarr. The CBZ files stay on disk.

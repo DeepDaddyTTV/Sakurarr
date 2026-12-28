@@ -58,5 +58,7 @@ curl -u your-name http://localhost:18080/api/wanted
 | `GET /api/meta` | The version and the supported sites |
 | `GET /api/settings` | Read the settings |
 | `POST /api/settings` | Change the settings |
+| `GET /api/library/found` | Folders that are not in the library, with their matches and any running import |
+| `POST /api/library/found/check` | Check the library folders now |
 | `GET /api/library/export` | Get a backup |
 | `POST /api/library/import` | Restore a backup. This replaces the whole library |
