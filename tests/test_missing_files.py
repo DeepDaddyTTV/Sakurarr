@@ -52,6 +52,11 @@ def test_scan_lists_a_deleted_file_as_missing_without_downloading_it(
     assert (wanted["chapter_key"], wanted["error"]) == ("2", "The file is no longer on disk.")
     assert main.store.missing_file_counts() == {}
 
+    # Later daily scans leave it alone too.
+    for _ in range(2):
+        request("POST", "/api/system/scan")
+    assert statuses(series_id) == {"1": "downloaded", "2": "skipped"}
+
     assert request("POST", f"/api/series/{series_id}/download-missing").json() == {"queued": 1}
     assert statuses(series_id) == {"1": "downloaded", "2": "downloaded"}
 
