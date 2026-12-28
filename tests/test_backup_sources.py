@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from app import scraper
 from app.downloader import (
     DownloadCancelled,
     MangaDownloader,
@@ -223,6 +224,17 @@ class BackupSourceDownloaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([item["chapter_key"] for item in chapters], ["1", "2", "3"])
             self.assertEqual(chapters[1]["source_url"], "https://primary/2")
             self.assertEqual(chapters[2]["source_url"], "https://backup/3")
+
+    def test_backup_with_other_numbering_only_fills_real_gaps(self) -> None:
+        def keys(leading: list[str], *backup: str) -> list[str]:
+            rows = [{"chapter_key": key} for key in backup]
+            return [row["chapter_key"] for row in scraper.drop_other_numbering(rows, leading)]
+
+        self.assertEqual(keys(["1", "2", "S2-1"], "2.5", "3", "S2-2"), ["2.5", "S2-2"])
+        self.assertEqual(keys(["1", "2", "3", "4"], "1", "2", "5", "S2-1"), ["1", "2", "5", "S2-1"])
+        self.assertEqual(keys(["1", "2", "3", "4"], "1", "2", "S2-1", "S2-2"), ["1", "2"])
+        self.assertEqual(keys(["1", "2"], "1", "2", "S2-1"), ["1", "2", "S2-1"])
+        self.assertEqual(keys([], "1", "S2-1"), ["1", "S2-1"])
 
     def test_catalog_count_rejects_implausible_source_set(self) -> None:
         chapters = [

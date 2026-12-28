@@ -61,6 +61,39 @@ class AtsumaruProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(str(by_number["1"]["url"]).endswith("/read/series-id/c1-l"))
         self.assertEqual(by_number["2"]["translator"], "Gamma")
 
+    async def season_chapters(self, preferred: str | None, *, small: bool = False) -> list[str]:
+        """List a series that one group numbers by season and two others number differently."""
+        alpha = [f"Chapter {n} S1" for n in range(0, 4)] + [f"Chapter {n} S2" for n in range(0, 5)]
+        straight = [f"Chapter {n}" for n in range(0, 2 if small else 10)]
+        webtoon = [f"Ep. {n}" for n in (0, 1, 2, 3, 0, 1, 2, 3)] + ["Ep. 4 (Season 2 Finale)"]
+        groups = {"alpha": alpha, "straight": straight, "webtoon": webtoon}
+        page = {"mangaPage": {"scanlators": [{"id": name, "name": name} for name in groups]}}
+        rows = [
+            {"id": f"{name}-{index}", "title": title, "scanId": name}
+            for name, titles in groups.items()
+            for index, title in enumerate(titles)
+        ]
+
+        async def fetch_json(url: str) -> dict[str, object]:
+            return page if "/api/manga/page" in url else {"chapters": rows}
+
+        with patch.object(scraper, "fetch_json", new=AsyncMock(side_effect=fetch_json)):
+            _, chapters = await scraper.discover_atsumaru_chapters(
+                "https://atsu.moe/manga/x", preferred_translator=preferred
+            )
+        return [str(chapter["chapter_key"]) for chapter in chapters]
+
+    async def test_groups_that_number_differently_do_not_list_a_series_twice(self) -> None:
+        by_season = {"0", "1", "2", "3", "S2-0", "S2-1", "S2-2", "S2-3", "S2-4"}
+        listed = await self.season_chapters(None)
+        self.assertEqual(len(listed), len(by_season))
+        self.assertEqual(set(listed), by_season)
+        self.assertEqual(
+            await self.season_chapters("straight"), [str(number) for number in range(10)]
+        )
+        # A group with only a few chapters does not decide the numbering.
+        self.assertEqual(set(await self.season_chapters("straight", small=True)), by_season)
+
     async def test_maps_search_catalog_metadata(self) -> None:
         async def fetch_json(_url: str) -> dict[str, object]:
             return {

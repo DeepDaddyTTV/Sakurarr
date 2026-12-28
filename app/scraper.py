@@ -1786,6 +1786,7 @@ async def discover_atsumaru_chapters(
             {**row, "title": chapter_title, "chapter_key": chapter_key, "sort_key": sort_key}
         )
 
+    numbered_rows = keep_one_numbering(numbered_rows, (requested_id, default_scanlator_id))
     by_chapter: dict[str, list[dict[str, object]]] = {}
     # Groups label seasons differently, so only a restart within one group counts.
     for row in separate_restarted_seasons(numbered_rows, group_by="scanId"):
@@ -3017,6 +3018,69 @@ def separate_restarted_seasons(
         separated,
         key=lambda item: (float(item.get("sort_key") or 0), str(item.get("url") or "")),
     )
+
+
+def keep_one_numbering(
+    rows: list[dict[str, object]], preferred_groups: tuple[str, ...]
+) -> list[dict[str, object]]:
+    """Follow one translation group when groups count the same chapters differently.
+
+    One group may restart at every season while another counts straight on. Merging both
+    would list the series twice. ``rows`` keep the numbers from their titles.
+    """
+    groups: dict[str, list[str]] = {}
+    keyed = separate_restarted_seasons(
+        [{**row, "_row": index} for index, row in enumerate(rows)], group_by="scanId"
+    )
+    for row in keyed:
+        groups.setdefault(str(row.get("scanId") or ""), []).append(str(row["chapter_key"]))
+    if len(groups) < 2 or not any(is_season_key(key) for keys in groups.values() for key in keys):
+        return rows
+    largest = max(groups, key=lambda group: len(groups[group]))
+    # A group with only a few chapters cannot set the numbering for the rest.
+    leader = next(
+        (
+            group
+            for group in preferred_groups
+            if len(groups.get(group, [])) * 2 >= len(groups[largest])
+        ),
+        largest,
+    )
+    kept: set[object] = set()
+    for group in groups:
+        own = [row for row in keyed if str(row.get("scanId") or "") == group]
+        if group != leader:
+            own = drop_other_numbering(own, groups[leader])
+        kept.update(row["_row"] for row in own)
+    return [row for index, row in enumerate(rows) if index in kept]
+
+
+def drop_other_numbering(
+    chapters: list[dict[str, object]], leading_keys: list[str]
+) -> list[dict[str, object]]:
+    """Leave out chapters that count on, or restart by season, where the leading list does not."""
+    leading_top = highest_plain_number(leading_keys)
+    if leading_top is None:
+        return chapters
+    if any(is_season_key(key) for key in leading_keys):
+        return [
+            chapter
+            for chapter in chapters
+            if (number := highest_plain_number([str(chapter["chapter_key"])])) is None
+            or int(number) <= int(leading_top)
+        ]
+    own_top = highest_plain_number([str(chapter["chapter_key"]) for chapter in chapters])
+    if own_top is not None and leading_top > own_top:
+        return [chapter for chapter in chapters if not is_season_key(str(chapter["chapter_key"]))]
+    return chapters
+
+
+def is_season_key(key: str) -> bool:
+    return re.match(r"S\d+-", key) is not None
+
+
+def highest_plain_number(keys: list[str]) -> float | None:
+    return max((float(key) for key in keys if re.fullmatch(r"\d+(?:\.\d+)?", key)), default=None)
 
 
 def normalize_url(url: str) -> str:
