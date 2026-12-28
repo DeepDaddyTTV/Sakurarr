@@ -27,10 +27,15 @@ from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, n
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
 
+def read_option(name: str) -> str:
+    """Read SAKURARR_<name>, or TCB_<name>, the name it had in older versions."""
+    return os.getenv(f"SAKURARR_{name}", "").strip() or os.getenv(f"TCB_{name}", "").strip()
+
+
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 LIBRARY_DIR = Path(os.getenv("LIBRARY_DIR", str(DATA_DIR / "library")))
 WORK_DIR = Path(os.getenv("WORK_DIR", str(DATA_DIR / "work")))
-REQUEST_DELAY = max(0.2, float(os.getenv("TCB_REQUEST_DELAY", "0.8")))
+REQUEST_DELAY = max(0.2, float(read_option("REQUEST_DELAY") or "0.8"))
 APP_VERSION = (os.getenv("APP_VERSION", "0.2.0").strip() or "0.2.0")
 # Optional built-in login. Leave both unset when a proxy already protects the app.
 AUTH_USERNAME = os.getenv("AUTH_USERNAME", "").strip()
@@ -81,10 +86,10 @@ NAMING_VARIABLES = [
 
 
 def scheduler_poll_seconds() -> float:
-    raw_seconds = os.getenv("TCB_SCHEDULER_INTERVAL_SECONDS", "").strip()
+    raw_seconds = read_option("SCHEDULER_INTERVAL_SECONDS")
     if raw_seconds:
         return max(15.0, float(raw_seconds))
-    raw_hours = os.getenv("TCB_SCHEDULER_INTERVAL_HOURS", "").strip()
+    raw_hours = read_option("SCHEDULER_INTERVAL_HOURS")
     if raw_hours:
         return max(15.0, float(raw_hours) * 3600)
     return 30.0
@@ -93,7 +98,7 @@ def scheduler_poll_seconds() -> float:
 def parse_library_roots() -> list[Path]:
     raw = (
         os.getenv("LIBRARY_DIRS", "").strip()
-        or os.getenv("TCB_LIBRARY_ROOTS", "").strip()
+        or read_option("LIBRARY_ROOTS")
         or os.getenv("LIBRARY_ROOTS", "").strip()
     )
     candidates = (

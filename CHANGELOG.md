@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.10.4
+
+### Changed
+
+- Settings that started with `TCB_` now start with `SAKURARR_`, such as `SAKURARR_REQUEST_DELAY`. The old names keep working, so you do not have to change anything. If both are set, the new name is used.
+
 ## 2.10.3
 
 ### Fixed
