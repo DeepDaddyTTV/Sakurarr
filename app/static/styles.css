@@ -511,6 +511,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 :is([data-pose="sideways"], [data-pose="upright"]) .brand span { display: inline; }
 :is([data-pose="sideways"], [data-pose="upright"]) .hs { flex: 0 1 320px; }
 :is([data-pose="closed"], [data-pose="sideways"], [data-pose="upright"]) .po .st { left: 8px; top: 8px; font-size: 11px; padding: 5px 9px; gap: 6px; }
+[data-pose="closed"] .narrow .t tbody th { overflow-wrap: break-word; }
 
 /* ---------- iPhone Duo open: the library beside one series ---------- */
 
