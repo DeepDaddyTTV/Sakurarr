@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.10.7
+
+### Fixed
+
+- After adding a series whose files are already on disk, its history no longer says that all chapters were queued. It says how many were found on disk.
+
 ## 2.10.6
 
 ### Added

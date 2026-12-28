@@ -121,9 +121,15 @@ class MangaDownloader:
                 for item in requeued:
                     item["status"] = "pending"
             if created:
-                pending_count = sum(1 for item in created if item["status"] == "pending")
-                skipped_count = sum(1 for item in created if item["status"] == "skipped")
+                # Some new chapters may have been linked to files that were already there.
+                status_now = {int(item["id"]): item["status"] for item in self.store.list_chapters(series_id)}
+                statuses = [status_now.get(int(item["id"])) for item in created]
+                pending_count = statuses.count("pending")
+                skipped_count = statuses.count("skipped")
+                on_disk = statuses.count("downloaded")
                 bits = []
+                if on_disk:
+                    bits.append(f"{on_disk} already on disk")
                 if pending_count:
                     bits.append(f"{pending_count} queued")
                 if skipped_count:

@@ -247,6 +247,8 @@ def test_new_chapters_use_a_file_that_is_already_there(
     request("POST", f"/api/series/{series_id}/check")
     assert statuses(series_id) == {"1": "downloaded", "2": "downloaded"}
     assert (library / "A" / "A - Ch. 0001.cbz").read_bytes() == before
+    events = [item["message"] for item in main.store.list_events(series_id=series_id)]
+    assert "Discovered 2 new chapter(s): 1 already on disk, 1 queued." in events
 
 
 def test_old_files_are_listed_first_and_only_those_can_be_deleted(
