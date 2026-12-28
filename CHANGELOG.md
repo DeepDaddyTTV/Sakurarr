@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.10.5
+
+### Changed
+
+- The side bar stays in place while the page scrolls. It scrolls on its own if the window is too short for it.
+- The installed version is shown at the bottom of the side bar, and in the slide-out menu on phones.
+- There is less empty space around the library, so the color key is easier to reach.
+
 ## 2.10.4
 
 ### Changed

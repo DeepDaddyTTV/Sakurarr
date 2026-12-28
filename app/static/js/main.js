@@ -111,7 +111,8 @@ function menu() {
     ${link("history", "history", "History")}
     <hr />
     ${link("settings", "settings", "Settings")}
-    ${link("system", "system", "System", healthBadge())}`;
+    ${link("system", "system", "System", healthBadge())}
+    ${state.status.version ? `<p class="version">Version ${esc(state.status.version)}</p>` : ""}`;
 }
 
 // ---------- iPhone Duo ----------
