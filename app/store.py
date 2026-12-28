@@ -22,6 +22,8 @@ SNAPSHOT_SCHEMA_VERSION = 8
 MAX_STORED_EVENTS = 10_000
 EVENT_PRUNE_INTERVAL = 250
 REMOVED_FROM_QUEUE = "Removed from the queue."
+FILE_GONE = "The file is no longer on disk."
+GONE_EVERYWHERE = "The file is no longer on disk, and the current sources do not have this chapter."
 SERIES_COUNTS = """
     COUNT(c.id) AS chapter_count,
     SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
@@ -687,6 +689,69 @@ class Store:
             ).fetchall()
         wanted = cbz_path.casefold()
         return [int(row["id"]) for row in rows if str(row["cbz_path"]).casefold() == wanted]
+
+    def downloaded_files(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, series_id, chapter_key, cbz_path, downloaded_at FROM chapters
+                WHERE status = 'downloaded' AND cbz_path IS NOT NULL AND cbz_path != ''
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_files_gone(self, series_id: int, files: list[dict[str, Any]]) -> int:
+        """Show chapters as missing. The reason keeps a scan from downloading them unasked."""
+        changed = 0
+        with self._lock, self._conn:
+            for item in files:
+                changed += self._conn.execute(
+                    """
+                    UPDATE chapters
+                    SET status = 'skipped', error = ?, cbz_path = NULL, file_size = NULL,
+                        page_count = 0, downloaded_at = NULL
+                    WHERE id = ? AND series_id = ? AND status = 'downloaded' AND downloaded_at IS ?
+                    """,
+                    (FILE_GONE, item["id"], series_id, item["downloaded_at"]),
+                ).rowcount
+            if changed:
+                self._touch_chapters(series_id)
+        return changed
+
+    def stop_wanting(self, series_id: int, chapter_ids: list[int]) -> int:
+        """Stop monitoring lost chapters that no current source has. Monitoring one again sticks."""
+        changed = 0
+        with self._lock, self._conn:
+            for chapter_id in chapter_ids:
+                changed += self._conn.execute(
+                    """
+                    UPDATE chapters SET monitored = 0, error = ?
+                    WHERE id = ? AND series_id = ? AND status = 'skipped' AND error = ?
+                    """,
+                    (GONE_EVERYWHERE, chapter_id, series_id, FILE_GONE),
+                ).rowcount
+            if changed:
+                self._touch_chapters(series_id)
+        return changed
+
+    def link_files(self, series_id: int, files: list[dict[str, Any]]) -> int:
+        """Point chapters at files found on disk, unless something else changed them meanwhile."""
+        changed = 0
+        with self._lock, self._conn:
+            for item in files:
+                changed += self._conn.execute(
+                    """
+                    UPDATE chapters
+                    SET status = 'downloaded', error = NULL, cbz_path = :path, file_size = :size,
+                        page_count = :pages, downloaded_at = :saved_at
+                    WHERE id = :id AND series_id = :series_id
+                      AND status = :was_status AND downloaded_at IS :was_saved_at
+                    """,
+                    {**item, "series_id": series_id},
+                ).rowcount
+            if changed:
+                self._touch_chapters(series_id)
+        return changed
 
     def chapters_missing_file_size(self) -> list[tuple[int, str]]:
         with self._lock:

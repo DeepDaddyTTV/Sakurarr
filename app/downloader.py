@@ -5,6 +5,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -16,7 +17,10 @@ from .canonical_identity import (
     comic_info,
     comic_volume_and_number,
 )
-from .store import Store, canonical_chapter_key
+from .missing_files import find_missing, is_on_disk
+from .store import FILE_GONE, GONE_EVERYWHERE, Store, canonical_chapter_key
+
+PAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
 
 
 class DownloadCancelled(Exception):
@@ -74,6 +78,7 @@ class MangaDownloader:
         series = self.store.get_series(series_id)
         if not series:
             return
+        await self.check_files(series_id)
         if series.get("local_only") or not str(series.get("source_url") or "").strip():
             self.store.add_event(series_id, None, "warning", "Scan skipped: this series has no source URL configured.")
             return
@@ -100,6 +105,22 @@ class MangaDownloader:
                 monitor_new=monitor_new,
                 retry_failed=queue_found is not False,
             )
+            dropped = self.store.stop_wanting(
+                series_id,
+                [
+                    int(item["id"])
+                    for item in self.store.list_chapters(series_id)
+                    if item["error"] == FILE_GONE and is_from_former_source(series, item)
+                ],
+            )
+            if dropped:
+                missing = "1 missing chapter is" if dropped == 1 else f"{dropped:,} missing chapters are"
+                self.store.add_event(
+                    series_id,
+                    None,
+                    "warning",
+                    f"{missing} not on the current sources, so monitoring was turned off for them.",
+                )
             if should_queue:
                 self.store.queue_newly_monitored(series_id)
             if requeue_keys:
@@ -139,6 +160,84 @@ class MangaDownloader:
             message = str(exc) or type(exc).__name__
             self.store.record_check_finish(series_id, message)
             self.store.add_event(series_id, None, "error", f"Check failed: {message}")
+
+    async def check_files(self, series_id: int) -> None:
+        """Show downloaded chapters as missing once their file is gone from the library."""
+        generation = self._library_generation
+        files = self.store.downloaded_files()
+        gone, unsure = await asyncio.to_thread(find_missing, series_id, files)
+        not_found_ids = {int(item["id"]) for item in (*gone, *unsure)}
+        # Earlier losses are looked for again, so a file that comes back is noticed.
+        lost = [
+            chapter
+            for chapter in self.store.list_chapters(series_id)
+            if int(chapter["id"]) in not_found_ids
+            or (chapter["status"] == "skipped" and chapter["error"] in {FILE_GONE, GONE_EVERYWHERE})
+        ]
+        found = await asyncio.to_thread(self._find_renamed_files, series_id, lost) if lost else []
+        if generation != self._library_generation:
+            return
+        linked = self.store.link_files(series_id, found)
+        if linked:
+            files_found = "1 file" if linked == 1 else f"{linked:,} files"
+            self.store.add_event(series_id, None, "info", f"Found {files_found} on disk and linked them again.")
+        found_ids = {item["id"] for item in found}
+        gone = [item for item in gone if int(item["id"]) not in found_ids]
+        unsure = [item for item in unsure if int(item["id"]) not in found_ids]
+        count = self.store.mark_files_gone(series_id, gone) if gone else 0
+        if count:
+            chapters = "1 chapter is" if count == 1 else f"{count:,} chapters are"
+            self.store.add_event(
+                series_id, None, "warning", f"{chapters} no longer on disk and now listed as missing."
+            )
+        if unsure:
+            not_found = "1 file was" if len(unsure) == 1 else f"{len(unsure):,} files were"
+            self.store.add_event(
+                series_id,
+                None,
+                "warning",
+                f"{not_found} not found, but the drive may be offline, so nothing was changed. "
+                f"Check {Path(str(unsure[0]['cbz_path'])).parent}.",
+            )
+
+    def _find_renamed_files(
+        self, series_id: int, chapters: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Look in the series folder for lost chapters under the name a download would get now."""
+        series = self.store.get_series(series_id)
+        if not series:
+            return []
+        try:
+            series = self.identities.resolve(series, self.library_roots)
+            folder = self._series_folder(series)
+        except (OSError, ValueError):
+            return []
+        template = str(series.get("naming_format") or self.store.get_default_naming_format())
+        found: list[dict[str, Any]] = []
+        used: set[Path] = set()
+        for chapter in chapters:
+            named = canonical_chapter(series, chapter)
+            path = folder / render_naming_template(series, named, template, 0)
+            if path in used or self.store.chapter_file_owners(str(path)):
+                continue
+            pages = count_pages(path)
+            if not pages or holds_another_chapter(path, series, named):
+                continue
+            used.add(path)
+            details = path.stat()
+            saved_at = datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(timespec="seconds")
+            found.append(
+                {
+                    "id": int(chapter["id"]),
+                    "path": str(path),
+                    "size": details.st_size,
+                    "pages": pages,
+                    "saved_at": saved_at,
+                    "was_status": chapter["status"],
+                    "was_saved_at": chapter["downloaded_at"],
+                }
+            )
+        return found
 
     async def download_pending(self, series_id: int) -> None:
         """Download a series' queue, taking turns with other series after each chapter."""
@@ -473,6 +572,9 @@ class MangaDownloader:
                 message = " ".join(filter(None, (error_note, str(exc) or type(exc).__name__)))
                 # A failed replacement leaves the earlier file in place.
                 has_file = bool(chapter.get("cbz_path") and chapter.get("downloaded_at"))
+                if has_file:
+                    path = Path(str(chapter["cbz_path"]))
+                    has_file = await asyncio.to_thread(is_on_disk, path) is not False
                 if not (has_file and self.store.remove_from_queue(chapter_id)):
                     self.store.set_chapter_status(chapter_id, "failed", error=message)
                 self.store.add_event(
@@ -493,11 +595,7 @@ class MangaDownloader:
         *,
         page_count: int,
     ) -> Path:
-        folder = resolve_library_folder(
-            self.library_roots or [self.primary_library_dir],
-            str(series.get("folder") or ""),
-            str(series.get("title") or "Manga"),
-        )
+        folder = self._series_folder(series)
         template = str(series.get("naming_format") or self.store.get_default_naming_format())
         file_name = render_naming_template(series, chapter, template, page_count)
         destination = folder / file_name
@@ -512,6 +610,13 @@ class MangaDownloader:
                 return candidate
         raise ValueError(
             f"{file_name} already belongs to another chapter. Add the chapter number to the naming format."
+        )
+
+    def _series_folder(self, series: dict[str, Any]) -> Path:
+        return resolve_library_folder(
+            self.library_roots or [self.primary_library_dir],
+            str(series.get("folder") or ""),
+            str(series.get("title") or "Manga"),
         )
 
     def _path_is_free(self, path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:
@@ -532,6 +637,15 @@ def is_from_former_source(series: dict[str, Any], chapter: dict[str, Any]) -> bo
 
 def site_host(url: object) -> str:
     return (urlparse(str(url)).hostname or "").removeprefix("www.")
+
+
+def count_pages(path: Path) -> int:
+    """Count a comic's pages. A file that is missing or damaged has none."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return sum(Path(name).suffix.lower() in PAGE_SUFFIXES for name in archive.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return 0
 
 
 def holds_another_chapter(path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from .downloader import MangaDownloader, render_naming_template, resolve_library_folder
+from .downloader import PAGE_SUFFIXES, MangaDownloader, render_naming_template, resolve_library_folder
 from . import auth, catalog, health, scraper
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
@@ -746,10 +746,7 @@ def read_local_chapters(folder: Path) -> list[dict[str, Any]]:
                 bad_member = archive.testzip()
                 if bad_member:
                     raise ValueError(f"{file_path.name} contains a damaged archive entry.")
-                page_count = sum(
-                    1 for name in archive.namelist()
-                    if Path(name).suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
-                )
+                page_count = sum(1 for name in archive.namelist() if Path(name).suffix.lower() in PAGE_SUFFIXES)
                 if not page_count:
                     raise ValueError(f"{file_path.name} contains no readable image pages.")
         except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
@@ -1548,6 +1545,10 @@ async def scan_all(series_list: list[dict[str, Any]]) -> None:
             await downloader.check_series(series_id, force_download=False)
             # Download separately, so a long queue does not hold up the next scan.
             schedule_download(series_id)
+        scanned = {int(series["id"]) for series in series_list}
+        for series in store.list_series():
+            if int(series["id"]) not in scanned:
+                await downloader.check_files(int(series["id"]))
         store.set_setting("last_scan_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
         run_in_background(record_missing_file_sizes())
     finally:
