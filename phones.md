@@ -3,6 +3,8 @@ description: Add Sakurarr to your Home Screen, and find your way around on an iP
 ---
 Sakurarr works in the browser on any phone or tablet. You can also add it to the Home Screen, where it opens full screen with its own icon.
 
+{% include shot.html name="phone" phone=true w="390" h="780" alt="The library on a phone, with three covers in each row." %}
+
 ## Add it to the Home Screen
 
 Open Sakurarr at an address that starts with `https://` and sign in. Then:

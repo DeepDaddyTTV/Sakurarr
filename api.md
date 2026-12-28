@@ -29,6 +29,7 @@ curl -u your-name http://localhost:18080/api/wanted
 | `POST /api/series/{id}/check` | Look for new chapters |
 | `POST /api/series/{id}/download-missing` | Queue its monitored chapters without a file |
 | `POST /api/series/{id}/enabled` | Monitor it or stop, with `{"enabled": true}` |
+| `POST /api/series/{id}/naming-format` | Set its naming format, with `{"naming_format": "{ChapterFullTitle}"}` |
 | `POST /api/series/{id}/reset` | Clear the chapter list and scan again |
 
 > `reset` with `{"delete_files": true}` deletes the CBZ files of the series.
@@ -52,6 +53,9 @@ curl -u your-name http://localhost:18080/api/wanted
 | Request | What it does |
 | --- | --- |
 | `GET /api/discover?query=…` | Search the sites for a title |
+| `GET /api/metadata/catalog?provider=…&query=…` | Search AniList, MangaUpdates or Atsumaru for a match. `provider` is `anilist`, `mangaupdates` or `atsumaru` |
+| `GET /api/source-options?url=…` | List the translators of an Atsumaru series |
+| `GET /api/meta` | The version and the supported sites |
 | `GET /api/settings` | Read the settings |
 | `POST /api/settings` | Change the settings |
 | `GET /api/library/export` | Get a backup |

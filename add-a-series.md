@@ -11,7 +11,7 @@ description: Find a series by title or link and choose what to download.
 4. Press **Add** beside the right result.
 5. Check the folder, choose what to monitor, and press **Add series**.
 
-{% include shot.html name="add" alt="Add new, with two results for a search. Each has an Add button." %}
+{% include shot.html name="add" h="570" alt="Add new, with two results for a search. Each has an Add button." %}
 
 The page of the new series opens. Its chapters appear once the source has been read, and the first ones go into the queue.
 

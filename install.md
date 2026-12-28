@@ -43,7 +43,7 @@ Sakurarr opens with an empty library. Next, [add a series](add-a-series.html) or
 | Tag | What it is |
 | --- | --- |
 | `:dev` | The version being tested. This wiki describes it. |
-| `:2.10.1` | One exact version. It changes only if that version is built again. |
+| `:2.10.2` | One exact version. It changes only if that version is built again. |
 | `:latest` | The stable version. For now it is still 0.2.66, which is much older than this wiki. |
 
 ## What each folder is for
