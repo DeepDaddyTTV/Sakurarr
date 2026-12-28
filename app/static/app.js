@@ -2666,10 +2666,12 @@ function composeEventDetail(seriesTitle, chapterDetail) {
 
 function eventTone(event) {
   const normalized = String(event.message || "").toLowerCase();
-  if (event.level === "error" || normalized.includes("failed")) return "failed";
+  if (event.level === "error") return "failed";
+  // "Queued 3 failed chapter(s)" reports a queue change, not a failure.
+  if (normalized.startsWith("queued") || normalized.startsWith("downloading")) return "queued";
+  if (normalized.includes("failed")) return "failed";
   if (normalized.startsWith("packaged")) return "downloaded";
   if (normalized.startsWith("discovered") || normalized.startsWith("no new chapters")) return "found";
-  if (normalized.startsWith("queued") || normalized.startsWith("downloading")) return "queued";
   return "info";
 }
 

@@ -36,7 +36,7 @@
 - AniList import by username now sends the request and uses AniList's list query.
 - Switching series quickly no longer shows the wrong chapter list.
 - The queue shows the full number of waiting chapters instead of stopping at 120.
-- Activity shows why a scan or download failed, and lists finished chapters as downloaded.
+- Activity shows why a scan or download failed, lists finished chapters as downloaded, and no longer shows queued chapters in red.
 - Error messages are plain sentences instead of raw server output.
 - Phones no longer zoom in when you tap a field, and the time field matches the others. Stray white lines are gone from the bottom bar.
 
