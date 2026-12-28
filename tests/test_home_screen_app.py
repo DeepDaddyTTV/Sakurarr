@@ -44,6 +44,13 @@ def test_manifest_opens_the_app_from_the_home_screen() -> None:
         assert f"{width}x{height}" == icon["sizes"]
 
 
+def test_logo_files_have_no_line_down_the_middle() -> None:
+    logos = sorted((STATIC / "branding").glob("*.svg"))
+    assert len(logos) == 4
+    for logo in logos:
+        assert "stroke" not in logo.read_text(encoding="utf-8"), logo.name
+
+
 @pytest.mark.parametrize("page", ["index.html", "login.html"])
 def test_pages_link_the_icon_and_manifest(page: str) -> None:
     markup = (STATIC / page).read_text(encoding="utf-8")

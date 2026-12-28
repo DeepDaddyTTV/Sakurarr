@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.10.1
+
+### Fixed
+
+- The logo files and the browser tab icon no longer have a black line down the middle. A browser may show the old tab icon for a while.
+
 ## 2.10.0
 
 ### New
