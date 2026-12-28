@@ -27,12 +27,14 @@ If a folder is called `manga`, `manhwa` or `manhua`, **Add new** picks it by its
 | `DATA_DIR` | Where the database and backups are kept | `/data` |
 | `WORK_DIR` | Where pages are kept while a chapter is put together | `/data/work` |
 | `AUTH_USERNAME`, `AUTH_PASSWORD` | Turn on the [sign-in](sign-in.html). Set both or neither | Off |
-| `TCB_REQUEST_DELAY` | Seconds to wait between requests to a source, 0.2 at the least | `0.8` |
-| `TCB_SCHEDULER_INTERVAL_HOURS` | How often Sakurarr looks whether the daily check is due | Every 30 seconds |
+| `SAKURARR_REQUEST_DELAY` | Seconds to wait between requests to a source, 0.2 at the least | `0.8` |
+| `SAKURARR_SCHEDULER_INTERVAL_HOURS` | How often Sakurarr looks whether the daily check is due | Every 30 seconds |
 | `CANONICAL_IDENTITIES_FILE` | Where the [canonical names](canonical-names.html) file is | `/data/canonical-identities.json` |
 | `TZ` | Time zone of the container. The daily check always uses Eastern time | The image's own |
 
-`TCB_SCHEDULER_INTERVAL_HOURS` does not change when the daily check runs. Set the time in [Settings](settings.html).
+`SAKURARR_SCHEDULER_INTERVAL_HOURS` does not change when the daily check runs. Set the time in [Settings](settings.html).
+
+Before 2.10.4, the names that start with `SAKURARR_` started with `TCB_`. The old names keep working. If both are set, the new one is used.
 
 ## Port
 
