@@ -17,7 +17,7 @@ An update replaces the app and leaves your library, settings and CBZ files where
    docker compose up -d
    ```
 
-2. Open **System**. The new version is under **About**.
+2. Look for the new version at the bottom of the side bar. It is also under **About** on the **System** page.
 
 Pages that are already open reload by themselves. Downloads that were interrupted, and chapters still waiting in the queue, continue when the app starts.
 
@@ -30,4 +30,4 @@ Sakurarr upgrades the database by itself when it starts. Moving from 2.7 or earl
 
 ## Stay on one version
 
-Use an exact tag, such as `ghcr.io/deepdaddyttv/sakurarr:2.10.4`, in place of `:dev`. Sakurarr then changes only when you change the tag.
+Use an exact tag, such as `ghcr.io/deepdaddyttv/sakurarr:2.10.5`, in place of `:dev`. Sakurarr then changes only when you change the tag.
