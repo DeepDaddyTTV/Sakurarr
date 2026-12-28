@@ -21,8 +21,18 @@ SESSION_SECONDS = 7 * 24 * 3600
 RENEW_BELOW_SECONDS = SESSION_SECONDS - 3600
 MAX_FAILURES = 10
 FAILURE_WINDOW_SECONDS = 5 * 60
-# The sign-in page itself needs these before anyone has signed in.
-PUBLIC_PATHS = {"/login", "/logout", "/static/styles.css", "/static/js/login.js"}
+# The sign-in page and the Home Screen app need these before anyone has signed in.
+PUBLIC_PATHS = {
+    "/login",
+    "/logout",
+    "/sw.js",
+    "/static/manifest.webmanifest",
+    "/static/offline.html",
+    "/static/styles.css",
+    "/static/js/login.js",
+    "/static/js/offline.js",
+    "/static/js/pose.js",
+}
 PUBLIC_PREFIXES = ("/static/fonts/", "/static/branding/")
 
 _failures: dict[tuple[str, str], list[float]] = {}

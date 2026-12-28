@@ -334,3 +334,6 @@ start().catch((error) => {
 });
 
 on("click", { reload: () => location.reload() });
+
+// Shows a clear page when the server cannot be reached. Browsers offer this only over HTTPS.
+navigator.serviceWorker?.register("/sw.js").catch(console.warn);

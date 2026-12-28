@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import re
 import zipfile
@@ -114,6 +115,9 @@ def parse_library_roots() -> list[Path]:
 SCHEDULER_POLL_SECONDS = scheduler_poll_seconds()
 LIBRARY_ROOTS = parse_library_roots()
 
+# Slim Docker images do not know this type.
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
 app = FastAPI(title="Sakurarr")
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
@@ -163,7 +167,7 @@ async def require_login(request: Request, call_next):
     if session and session[0] < auth.RENEW_BELOW_SECONDS and request.url.path not in {"/login", "/logout"}:
         renewed = auth.create_session(session_secret(), AUTH_USERNAME, AUTH_PASSWORD, session[1])
         auth.set_session_cookie(request, response, renewed, session[1])
-    if request.url.path == "/" or request.url.path.startswith("/static/"):
+    if request.url.path in {"/", "/sw.js"} or request.url.path.startswith("/static/"):
         # Ask each time whether a file changed, so an update never mixes old and new parts.
         response.headers["Cache-Control"] = "no-cache"
     return response
@@ -472,6 +476,12 @@ async def shutdown() -> None:
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/sw.js")
+async def service_worker() -> FileResponse:
+    # Served from the top level, because a service worker only covers addresses below its own.
+    return FileResponse(Path(__file__).parent / "static" / "js" / "sw.js", media_type="text/javascript")
 
 
 @app.get("/api/series")
