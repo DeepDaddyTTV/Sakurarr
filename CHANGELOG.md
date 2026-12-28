@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.10.6
+
+### Added
+
+- A scan now notices when a downloaded chapter's file is gone. The chapter is listed as missing with the reason and is not downloaded again on its own. If a file is on disk under the usual name, the chapter is linked to it. Nothing changes while a drive looks offline.
+- The Edit window can delete old files: chapters in the series' folder that are not on the source's list. It shows the files first and deletes nothing until you confirm.
+
+### Changed
+
+- The sources decide which chapters a series has. A wanted chapter without a file is removed from the list if no source lists it. Chapters with a file always stay.
+- Changing the preferred translator reads the chapter list again right away.
+
+### Fixed
+
+- A series on Atsumaru is no longer listed twice when its translation teams number chapters differently. The preferred team's numbers are used, or the site's first team.
+- Series on Atsumaru now use their real poster as the cover. The app used the site's wide share picture, which has the title and rating written on it. Covers are looked up again once after the update.
+
 ## 2.10.5
 
 ### Changed
