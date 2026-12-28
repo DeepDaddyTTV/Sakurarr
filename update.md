@@ -30,4 +30,4 @@ Sakurarr upgrades the database by itself when it starts. Moving from 2.7 or earl
 
 ## Stay on one version
 
-Use an exact tag, such as `ghcr.io/deepdaddyttv/sakurarr:2.10.0`, in place of `:dev`. Sakurarr then changes only when you change the tag.
+Use an exact tag, such as `ghcr.io/deepdaddyttv/sakurarr:2.10.1`, in place of `:dev`. Sakurarr then changes only when you change the tag.
