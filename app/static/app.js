@@ -54,6 +54,7 @@ const CHAPTER_FILTERS = [
 const ART_CACHE_KEY = "tcbscanner-series-art-v10";
 const ARTWORK_API_PATH = "/api/artwork";
 const ART_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
+const ART_MISS_TTL_MS = 1000 * 60 * 60;
 const MIN_POSTER_CHOICES = 5;
 
 const state = {
@@ -78,6 +79,8 @@ const state = {
   },
   selectedSeriesId: null,
   chapters: [],
+  chaptersSeriesId: null,
+  chaptersRevision: null,
   selectedChapterIds: new Set(),
   settings: {
     default_naming_format: "{ChapterFullTitle}",
@@ -92,7 +95,7 @@ const state = {
   chapterFilter: "all",
   chapterBulkOpen: false,
   lastRefreshAt: null,
-  isFetchingState: false,
+  metaLoaded: false,
   isRefreshing: false,
   seriesArt: {},
   artRequests: new Set(),
@@ -158,8 +161,58 @@ const themeLabels = {
 const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 let noticeTimer = null;
 let artQueue = Promise.resolve();
+let refreshInProgress = null;
+let chapterRequest = 0;
+let readingListPreviewId = 0;
+const artMisses = new Map();
+const unsavedSettings = new Set();
 let preservedFocus = null;
 state.seriesArt = loadArtCache();
+
+// Redraw an area only when its markup changed, so polling does not disturb the page.
+// Controls marked data-keep hold unsaved input and survive a redraw.
+const renderedMarkup = new WeakMap();
+
+function setHtml(element, markup) {
+  if (!element) return;
+  if (renderedMarkup.get(element) === markup) {
+    element.querySelectorAll("input[type='checkbox']:not([data-keep])").forEach((input) => {
+      input.checked = input.defaultChecked;
+    });
+    return;
+  }
+  const kept = new Map(
+    [...element.querySelectorAll("[data-keep]")].map((control) => [control.dataset.keep, control]),
+  );
+  element.innerHTML = markup;
+  renderedMarkup.set(element, markup);
+  element.querySelectorAll("[data-keep]").forEach((control) => {
+    const previous = kept.get(control.dataset.keep);
+    if (previous) control.replaceWith(previous);
+  });
+}
+
+function readErrorMessage(text) {
+  try {
+    const detail = JSON.parse(text)?.detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) => {
+          const message = String(item?.msg || "");
+          // Our own messages are full sentences; built-in ones need the field name.
+          if (message.startsWith("Value error, ")) return message.slice("Value error, ".length);
+          const field = String(item?.loc?.at(-1) ?? "").replaceAll("_", " ");
+          return field ? `${field}: ${message}.` : message;
+        })
+        .filter(Boolean)
+        .join(" ");
+    }
+  } catch {
+    // Proxies and server crashes answer with plain text or HTML.
+  }
+  return /^\s*</.test(text) ? "" : text.trim().slice(0, 300);
+}
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -167,8 +220,8 @@ async function api(path, options = {}) {
     ...options,
   });
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || response.statusText);
+    const message = readErrorMessage(await response.text());
+    throw new Error(message || response.statusText || `The server returned error ${response.status}.`);
   }
   return response.json();
 }
@@ -316,16 +369,21 @@ async function fetchSeriesArtwork(series, options = {}) {
 async function queueArtworkHydration(seriesList = state.series) {
   for (const series of seriesList) {
     const cacheKey = normalizeSeriesKey(series.title);
-    if (state.seriesArt[cacheKey] || state.artRequests.has(cacheKey)) {
+    const recentlyMissed = Date.now() - (artMisses.get(cacheKey) || 0) < ART_MISS_TTL_MS;
+    if (state.seriesArt[cacheKey] || state.artRequests.has(cacheKey) || recentlyMissed) {
       continue;
     }
 
     state.artRequests.add(cacheKey);
     void enqueueArtTask(async () => {
       try {
-        await fetchSeriesArtwork(series);
-        renderArtwork();
+        if (await fetchSeriesArtwork(series)) {
+          renderArtwork();
+        } else {
+          artMisses.set(cacheKey, Date.now());
+        }
       } catch (error) {
+        artMisses.set(cacheKey, Date.now());
         console.warn(error);
       } finally {
         state.artRequests.delete(cacheKey);
@@ -652,46 +710,79 @@ function compareSeries(left, right) {
   return String(left.title || "").localeCompare(String(right.title || ""));
 }
 
-async function fetchCoreState() {
-  const [settingsData, seriesData, eventsData, metaData, queueData] = await Promise.all([
+async function fetchCoreState({ background = false } = {}) {
+  const needsMeta = !background || !state.metaLoaded;
+  const [settingsData, seriesData, eventsData, queueData, metaData] = await Promise.all([
     api("/api/settings"),
     api("/api/series"),
     api("/api/events"),
-    api("/api/meta"),
     api("/api/queue"),
+    needsMeta ? api("/api/meta") : null,
   ]);
 
   state.settings = settingsData;
   state.series = [...seriesData.series].sort(compareSeries);
   state.events = eventsData.events;
-  state.meta = metaData;
   state.queue = queueData;
+  if (metaData) {
+    state.meta = metaData;
+    state.metaLoaded = true;
+  }
   syncSelectedSeries();
+  await syncChapters();
+}
 
-  if (state.selectedSeriesId) {
-    const chapterData = await api(`/api/series/${state.selectedSeriesId}/chapters`);
-    state.chapters = chapterData.chapters;
-  } else {
+// Load the selected series' chapters, but only if they changed since the last load.
+async function syncChapters() {
+  const selected = getSelectedSeries();
+  if (!selected) {
+    chapterRequest += 1;
     state.chapters = [];
+    state.chaptersSeriesId = null;
+    state.chaptersRevision = null;
     state.selectedChapterIds.clear();
+    return;
+  }
+  const revision = selected.chapters_revision || null;
+  if (state.chaptersSeriesId === selected.id && revision && state.chaptersRevision === revision) {
+    return;
+  }
+  if (state.chaptersSeriesId !== selected.id) {
+    state.chapters = [];
+    state.chaptersSeriesId = null;
   }
 
+  chapterRequest += 1;
+  const request = chapterRequest;
+  const data = await api(`/api/series/${selected.id}/chapters`);
+  // Another series may have been opened while this was loading.
+  if (request !== chapterRequest || state.selectedSeriesId !== selected.id) return;
+  state.chapters = data.chapters;
+  state.chaptersSeriesId = selected.id;
+  state.chaptersRevision = revision;
   pruneSelectedChapters();
 }
 
 async function refreshAll({ quiet = false, background = false } = {}) {
-  if (state.isFetchingState) {
-    if (!background && !state.isRefreshing) {
-      state.isRefreshing = true;
-      renderShellMeta();
-    }
-    return;
+  if (refreshInProgress) {
+    if (background) return;
+    // An action may have changed something the running refresh already read.
+    await refreshInProgress;
+    if (refreshInProgress) return refreshInProgress;
   }
-  state.isFetchingState = true;
+  refreshInProgress = runRefresh({ quiet, background });
+  try {
+    await refreshInProgress;
+  } finally {
+    refreshInProgress = null;
+  }
+}
+
+async function runRefresh({ quiet, background }) {
   state.isRefreshing = !background;
   if (state.isRefreshing) renderShellMeta();
   try {
-    await fetchCoreState();
+    await fetchCoreState({ background });
     state.lastRefreshAt = new Date();
     if (!quiet) {
       clearNotice();
@@ -701,26 +792,8 @@ async function refreshAll({ quiet = false, background = false } = {}) {
   } catch (error) {
     handleError(error, quiet ? "Background refresh failed." : "Unable to refresh scanner state.");
   } finally {
-    state.isFetchingState = false;
     state.isRefreshing = false;
     renderShellMeta();
-  }
-}
-
-async function loadChaptersForSeries(seriesId) {
-  if (!seriesId) {
-    state.chapters = [];
-    state.selectedChapterIds.clear();
-    renderAll();
-    return;
-  }
-  const data = await api(`/api/series/${seriesId}/chapters`);
-  state.chapters = data.chapters;
-  pruneSelectedChapters();
-  renderAll();
-  const selected = getSelectedSeries();
-  if (selected) {
-    void queueArtworkHydration([selected]);
   }
 }
 
@@ -752,23 +825,23 @@ function renderBrandPanel() {
 function renderSettings() {
   const optionsForm = $("#optionsForm");
   const optionsInput = optionsForm?.elements.default_naming_format;
-  if (optionsInput && document.activeElement !== optionsInput) {
+  if (optionsInput && !unsavedSettings.has("default_naming_format") && document.activeElement !== optionsInput) {
     optionsInput.value = state.settings.default_naming_format || "{ChapterFullTitle}";
   }
   const kavitaInput = optionsForm?.elements.kavita_url;
-  if (kavitaInput && document.activeElement !== kavitaInput) {
+  if (kavitaInput && !unsavedSettings.has("kavita_url") && document.activeElement !== kavitaInput) {
     kavitaInput.value = state.settings.kavita_url || "";
   }
   const komgaInput = optionsForm?.elements.komga_url;
-  if (komgaInput && document.activeElement !== komgaInput) {
+  if (komgaInput && !unsavedSettings.has("komga_url") && document.activeElement !== komgaInput) {
     komgaInput.value = state.settings.komga_url || "";
   }
   const metadataProviderInput = optionsForm?.elements.default_metadata_provider;
-  if (metadataProviderInput && document.activeElement !== metadataProviderInput) {
+  if (metadataProviderInput && !unsavedSettings.has("default_metadata_provider") && document.activeElement !== metadataProviderInput) {
     metadataProviderInput.value = state.settings.default_metadata_provider || "anilist";
   }
   const scanTimeInput = optionsForm?.elements.global_scan_time;
-  if (scanTimeInput && document.activeElement !== scanTimeInput) {
+  if (scanTimeInput && !unsavedSettings.has("global_scan_time") && document.activeElement !== scanTimeInput) {
     scanTimeInput.value = state.settings.global_scan_time || "20:00";
   }
 
@@ -783,12 +856,12 @@ function renderSettings() {
       `,
     )
     .join("");
-  variables.innerHTML = variableMarkup;
+  setHtml(variables, variableMarkup);
 
   const supportedSites = $("#supportedSitesList");
   if (supportedSites) {
     const groups = state.meta.supported_sources || [];
-    supportedSites.innerHTML = groups.length
+    setHtml(supportedSites, groups.length
       ? groups
           .map(
             (group) => `
@@ -823,7 +896,7 @@ function renderSettings() {
             <strong>No source metadata available</strong>
             <p>The current build did not return a supported-site list.</p>
           </div>
-        `;
+        `);
   }
 }
 
@@ -842,17 +915,17 @@ function renderOverview() {
   );
 
   $("#seriesCount").textContent = `${totals.tracked} tracked`;
-  $("#overviewStats").innerHTML = `
+  setHtml($("#overviewStats"), `
     ${metricCard(totals.tracked, "total series", "in library")}
     ${metricCard(totals.monitored, "monitored", "active checks")}
     ${metricCard(totals.indexed, "total chapters", "indexed")}
-  `;
-  $("#libraryBreakdown").innerHTML = `
+  `);
+  setHtml($("#libraryBreakdown"), `
     ${breakdownRow("Found", totals.indexed, "neutral")}
     ${breakdownRow("Downloaded", totals.downloaded, "success")}
     ${breakdownRow("Queued", totals.queued, "accent")}
     ${breakdownRow("Failed", totals.failed, totals.failed ? "danger" : "neutral")}
-  `;
+  `);
 }
 
 function renderSeries() {
@@ -862,27 +935,27 @@ function renderSeries() {
   const sourceMatches = queryActive ? state.sidebarSearchResults.source_matches || [] : [];
 
   if (!state.series.length && !queryActive) {
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No tracked series yet</strong>
         <p>Add a title from the right rail to start indexing chapters and filling the queue.</p>
       </div>
-    `;
+    `);
     return;
   }
 
   if (!queryActive && !displayedSeries.length) {
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No tracked series match this search</strong>
         <p>Press Search to look across supported sites, or clear the filter to see your full library again.</p>
       </div>
-    `;
+    `);
     return;
   }
 
   if (!queryActive) {
-    list.innerHTML = displayedSeries.map((series) => renderTrackedSeriesCard(series)).join("");
+    setHtml(list, displayedSeries.map((series) => renderTrackedSeriesCard(series)).join(""));
     return;
   }
 
@@ -915,16 +988,16 @@ function renderSeries() {
   }
 
   if (!sections.length) {
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No matches found for this search</strong>
         <p>Nothing in your tracked library or the searchable supported-site families matched that query.</p>
       </div>
-    `;
+    `);
     return;
   }
 
-  list.innerHTML = sections.join("");
+  setHtml(list, sections.join(""));
 }
 
 function seriesInlineStat(value, label) {
@@ -1084,12 +1157,12 @@ function renderSeriesFocus() {
   const isPreview = Boolean(preview);
 
   if (!focusSeries) {
-    panel.innerHTML = `
+    setHtml(panel, `
       <div class="empty-state spacious">
         <strong>Choose a series to open the queue deck</strong>
         <p>The chapter workspace highlights naming rules, monitoring state, and the fastest actions for the selected title.</p>
       </div>
-    `;
+    `);
     return;
   }
 
@@ -1132,7 +1205,7 @@ function renderSeriesFocus() {
         </div>
       `;
 
-  panel.innerHTML = `
+  setHtml(panel, `
     <div class="focus-hero${useMockupArt ? " use-mockup-art" : ""}${focusDensityClass}${isPreview ? " preview-focus" : ""}" ${focusIdentity}${artStyle}>
       <div class="focus-watermark" aria-hidden="true"></div>
       <div class="focus-banner">
@@ -1160,7 +1233,8 @@ function renderSeriesFocus() {
         ${tabMarkup}
       </div>
 
-      <div class="focus-actions sr-only" data-series-id="${selected?.id || ""}">
+      ${isPreview ? "" : `
+      <div class="focus-actions sr-only" data-series-id="${selected.id}">
         <label class="monitor-toggle compact">
           <input type="checkbox" data-action="monitor" ${focusSeries.enabled ? "checked" : ""} ${focusSeries.local_only ? "disabled" : ""} />
           <span>${focusSeries.local_only ? "Add a source URL in Settings to enable monitoring" : focusSeries.enabled ? "Monitor new chapters automatically" : "Series is currently paused"}</span>
@@ -1171,9 +1245,9 @@ function renderSeriesFocus() {
           <button class="small-action" data-action="download" ${focusSeries.local_only ? "disabled" : ""}>${icons.download}<span>Queue missing</span></button>
           <button class="small-action danger-action" data-action="delete">${icons.trash}<span>Delete series</span></button>
         </div>
-      </div>
+      </div>`}
     </div>
-  `;
+  `);
 }
 
 function renderSidebar() {
@@ -1183,11 +1257,11 @@ function renderSidebar() {
   const selected = getSelectedSeries();
   const preview = getPreviewSeries();
   if (state.sidebarMode === "reading-list-import") {
-    panel.innerHTML = renderReadingListSidebar();
+    setHtml(panel, renderReadingListSidebar());
     return;
   }
   if (state.sidebarMode === "local-import") {
-    panel.innerHTML = renderLocalImportSidebar();
+    setHtml(panel, renderLocalImportSidebar());
     return;
   }
   if (state.sidebarMode === "settings") {
@@ -1195,17 +1269,17 @@ function renderSidebar() {
   }
 
   if (preview) {
-    panel.innerHTML = renderDiscoverSidebar();
+    setHtml(panel, renderDiscoverSidebar());
     return;
   }
 
   if (state.sidebarMode === "discover") {
-    panel.innerHTML = renderDiscoverSidebar();
+    setHtml(panel, renderDiscoverSidebar());
     return;
   }
 
   if (!selected) {
-    panel.innerHTML = `
+    setHtml(panel, `
       <div class="panel-heading">
         <div>
           <h2>Sidebar</h2>
@@ -1216,31 +1290,31 @@ function renderSidebar() {
         <strong>No series selected</strong>
         <p>Use the tracked series list on the left, or press the plus button to search and add a new title.</p>
       </div>
-    `;
+    `);
     return;
   }
 
   if (state.sidebarMode === "details") {
-    panel.innerHTML = renderDetailsSidebar(selected);
+    setHtml(panel, renderDetailsSidebar(selected));
     return;
   }
 
   if (state.sidebarMode === "history") {
-    panel.innerHTML = renderHistorySidebar(selected);
+    setHtml(panel, renderHistorySidebar(selected));
     return;
   }
 
   if (state.sidebarMode === "files") {
-    panel.innerHTML = renderFilesSidebar(selected);
+    setHtml(panel, renderFilesSidebar(selected));
     return;
   }
 
   if (state.sidebarMode === "settings") {
-    panel.innerHTML = renderSeriesSettingsSidebar(selected);
+    setHtml(panel, renderSeriesSettingsSidebar(selected));
     return;
   }
 
-  panel.innerHTML = renderChaptersSidebar(selected);
+  setHtml(panel, renderChaptersSidebar(selected));
 }
 
 async function browseLocalFolders(path = "") {
@@ -1279,19 +1353,19 @@ function renderLocalImportSidebar() {
       </div>
       <label class="field-span">
         <span>Library title</span>
-        <input name="title" type="text" required maxlength="120" value="${escapeHtml(selectedLabel)}" />
+        <input name="title" data-keep="local-title-${escapeHtml(selected)}" type="text" required maxlength="120" value="${escapeHtml(selectedLabel)}" />
       </label>
       <label class="field-span">
         <span>Source URL (optional)</span>
-        <input name="source_url" type="url" placeholder="Leave blank for a local-only series" />
+        <input name="source_url" data-keep="local-source_url-${escapeHtml(selected)}" type="url" placeholder="Leave blank for a local-only series" />
         <small class="field-hint">Add a supported source if you want Sakurarr to monitor this series later.</small>
       </label>
       <label class="field-span">
         <span>Naming format for this series</span>
-        <input name="naming_format" type="text" value="${escapeHtml(state.settings.default_naming_format || "{ChapterFullTitle}")}" />
+        <input name="naming_format" data-keep="local-naming_format-${escapeHtml(selected)}" type="text" value="${escapeHtml(state.settings.default_naming_format || "{ChapterFullTitle}")}" />
       </label>
       <label class="toggle-line field-span">
-        <input name="rename_files" type="checkbox" />
+        <input name="rename_files" data-keep="local-rename_files-${escapeHtml(selected)}" type="checkbox" />
         <span>Rename the existing CBZ files using this format</span>
       </label>
       <button class="primary-action field-span" type="submit" ${state.localImportBusy ? "disabled" : ""}>
@@ -1368,12 +1442,12 @@ function renderReadingListSidebar() {
       <div class="inline-alert"><strong>Importing adds paused series</strong><p>Reading-list sites don’t provide Sakurarr with a chapter source. Add a supported source in each series’ Settings to start monitoring. No account passwords are requested.</p></div>
       <form class="series-form" id="readingListForm">
         <label class="field-span"><span>Reading-list provider</span>
-          <select name="provider" required>
+          <select name="provider" data-keep="reading-provider" required>
             ${Object.entries(providerNames).map(([id, name]) => `<option value="${id}" ${id === "anilist" ? "selected" : ""}>${name}</option>`).join("")}
           </select>
         </label>
-        <label class="field-span"><span>AniList username</span><input name="username" maxlength="40" placeholder="Public username" /></label>
-        <label class="field-span"><span>Export file (CSV, JSON, or XML)</span><input name="file" type="file" accept=".csv,.json,.xml,text/csv,application/json,text/xml,application/xml" /></label>
+        <label class="field-span"><span>AniList username</span><input name="username" type="text" data-keep="reading-username" maxlength="40" placeholder="Public username" /></label>
+        <label class="field-span"><span>Export file (CSV, JSON, or XML)</span><input name="file" data-keep="reading-file" type="file" accept=".csv,.json,.xml,text/csv,application/json,text/xml,application/xml" /></label>
         <small class="field-hint">Use the provider’s export file. AniList can also import directly from a public username.</small>
         <button class="primary-action field-span" type="submit" ${state.readingListBusy ? "disabled" : ""}>${icons.download}<span>${state.readingListBusy ? "Reading list…" : "Preview import"}</span></button>
       </form>
@@ -1384,7 +1458,7 @@ function renderReadingListSidebar() {
           <p>${preview.importable} can be added; ${preview.already_tracked} already tracked.</p>
           <p class="field-hint">${escapeHtml(preview.notice)}</p>
           <div class="local-folder-list reading-list-entries">
-            ${preview.entries.map((entry, index) => `<label><input type="checkbox" data-reading-entry="${index}" ${entry.already_tracked ? "disabled" : "checked"}><span>${escapeHtml(entry.title)}${entry.progress !== null && entry.progress !== undefined ? ` · ch. ${escapeHtml(entry.progress)}` : ""}${entry.status ? ` · ${escapeHtml(entry.status)}` : ""}</span>${entry.already_tracked ? `<small>Already tracked as ${escapeHtml(entry.tracked_as)}</small>` : ""}</label>`).join("")}
+            ${preview.entries.map((entry, index) => `<label><input type="checkbox" data-keep="reading-entry-${readingListPreviewId}-${index}" data-reading-entry="${index}" ${entry.already_tracked ? "disabled" : "checked"}><span>${escapeHtml(entry.title)}${entry.progress !== null && entry.progress !== undefined ? ` · ch. ${escapeHtml(entry.progress)}` : ""}${entry.status ? ` · ${escapeHtml(entry.status)}` : ""}</span>${entry.already_tracked ? `<small>Already tracked as ${escapeHtml(entry.tracked_as)}</small>` : ""}</label>`).join("")}
           </div>
           <button class="primary-action" type="button" data-reading-list-match ${state.readingListBusy || !preview.importable ? "disabled" : ""}><span>${state.readingListBusy ? "Searching sources…" : "Continue to source matching"}</span></button>
         </div>
@@ -1481,15 +1555,15 @@ function renderChaptersSidebar(selected) {
         }
       </div>
       <label class="toggle-line">
-        <input type="checkbox" data-sidebar-monitor="true" ${selected.enabled ? "checked" : ""} />
-        <span>Keep monitoring this series for new chapters</span>
+        <input type="checkbox" data-sidebar-monitor="true" ${selected.enabled ? "checked" : ""} ${selected.local_only ? "disabled" : ""} />
+        <span>${selected.local_only ? "Add a source URL in Settings to enable monitoring" : "Keep monitoring this series for new chapters"}</span>
       </label>
       <div class="sidebar-action-stack">
-        <button class="small-action" type="button" data-sidebar-action="check">
+        <button class="small-action" type="button" data-sidebar-action="check" ${selected.local_only ? "disabled" : ""}>
           ${icons.check}
           <span>Check now</span>
         </button>
-        <button class="small-action" type="button" data-sidebar-action="download">
+        <button class="small-action" type="button" data-sidebar-action="download" ${selected.local_only ? "disabled" : ""}>
           ${icons.download}
           <span>Queue missing</span>
         </button>
@@ -1546,7 +1620,7 @@ function renderDetailsSidebar(selected) {
       <button class="small-action compact-action" type="button" data-sidebar-switch="settings">Edit</button>
     </div>
     <div class="sidebar-detail-list">
-      ${sidebarDetailRow("Library title", selected.title)}
+      ${sidebarDetailRow("Library title", escapeHtml(selected.title))}
       ${sidebarDetailRow("Source URL", selected.source_url ? `<a href="${escapeHtml(selected.source_url)}" target="_blank" rel="noreferrer">${escapeHtml(selected.source_url)}</a>` : "Local-only import; add a supported URL in Settings to monitor it")}
       ${sidebarDetailRow("Backup sources", backupSourceSummary)}
       ${sidebarDetailRow(
@@ -1753,7 +1827,7 @@ function renderSeriesSettingsSidebar(selected) {
       submitIcon: icons.check,
     })}
     ${renderPosterPicker(selected)}
-    ${renderSeriesDangerZone(selected)}
+    ${selected.local_only ? "" : renderSeriesDangerZone(selected)}
   `;
 }
 
@@ -1767,8 +1841,8 @@ function renderSeriesDangerZone(selected) {
         </div>
       </div>
       <label class="toggle-line">
-        <input id="resetDeleteFiles" type="checkbox" />
-        <span>Also permanently delete downloaded CBZ files recorded for this series</span>
+        <input id="resetDeleteFiles" data-keep="reset-files-${selected.id}" type="checkbox" />
+        <span>Also permanently delete this series' downloaded CBZ files, then download those chapters again</span>
       </label>
       <button class="small-action danger-action" type="button" data-sidebar-action="reset-series">
         ${icons.retry}
@@ -1879,7 +1953,7 @@ function renderSeriesForm({ mode, title, description, draft, submitLabel, submit
       <label class="field-span">
         <span>Save Folder</span>
         <span class="select-shell">
-          <select name="folder">
+          <select name="folder" data-folder-title="${escapeHtml(safeDraft.title)}">
             ${renderFolderOptions(safeDraft.folder, safeDraft.title)}
           </select>
           <span class="select-caret" aria-hidden="true"></span>
@@ -2068,7 +2142,15 @@ function updateFolderSelectOptions(form, title, { preserveRoot = true } = {}) {
   if (!(select instanceof HTMLSelectElement)) return;
   const nextTitle = String(title || "").trim() || "Library Title";
   const currentValue = String(select.value || "");
-  const nextValue = preserveRoot ? suggestedFolderValue(currentValue, nextTitle) : currentValue;
+  // Only a folder named after the title follows it; a custom folder stays as chosen.
+  const previousTitle = String(select.dataset.folderTitle || "").trim() || "Library Title";
+  const root = folderRootForValue(currentValue);
+  const followsTitle =
+    !currentValue ||
+    currentValue === previousTitle ||
+    (root && currentValue === buildFolderFromRoot(root, previousTitle));
+  const nextValue = preserveRoot && followsTitle ? suggestedFolderValue(currentValue, nextTitle) : currentValue;
+  select.dataset.folderTitle = nextTitle;
   select.innerHTML = renderFolderOptions(nextValue, nextTitle);
   select.value = nextValue || select.value;
 }
@@ -2138,11 +2220,11 @@ function renderFilters() {
   const preview = getPreviewSeries();
 
   if (!selected || preview) {
-    filters.innerHTML = "";
+    setHtml(filters, "");
     return;
   }
 
-  filters.innerHTML = CHAPTER_FILTERS.map((filter) => {
+  setHtml(filters, CHAPTER_FILTERS.map((filter) => {
     const count = state.chapters.filter(filter.matches).length;
     return `
       <button
@@ -2154,7 +2236,7 @@ function renderFilters() {
         <strong>${count}</strong>
       </button>
     `;
-  }).join("");
+  }).join(""));
 }
 
 function renderChapters() {
@@ -2179,54 +2261,66 @@ function renderChapters() {
 
   if (preview) {
     head.classList.add("hidden");
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>This title is still a search preview</strong>
         <p>Select Track series on the right to add it to your library. Once tracked, the chapter queue will populate here.</p>
       </div>
-    `;
+    `);
     renderSelectionTools();
     return;
   }
 
   if (!selected) {
     head.classList.add("hidden");
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>Queue is waiting for a series</strong>
         <p>Select a tracked title from the left rail to inspect skipped, queued, downloaded, and failed chapters.</p>
       </div>
-    `;
+    `);
+    renderSelectionTools();
+    return;
+  }
+
+  if (state.chaptersSeriesId !== selected.id) {
+    head.classList.add("hidden");
+    setHtml(list, `
+      <div class="empty-state">
+        <strong>Loading chapters…</strong>
+        <p>Fetching the chapter list for ${escapeHtml(selected.title)}.</p>
+      </div>
+    `);
     renderSelectionTools();
     return;
   }
 
   if (!state.chapters.length) {
     head.classList.add("hidden");
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No chapters indexed yet</strong>
         <p>Run a check for this series and the queue will populate as soon as chapters are discovered.</p>
       </div>
-    `;
+    `);
     renderSelectionTools();
     return;
   }
 
   if (!visibleChapters.length) {
     head.classList.add("hidden");
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No chapters match this filter</strong>
         <p>Switch filters to review other chapter states for ${escapeHtml(selected.title)}.</p>
       </div>
-    `;
+    `);
     renderSelectionTools();
     return;
   }
 
   head.classList.remove("hidden");
-  list.innerHTML = visibleChapters
+  setHtml(list, visibleChapters
     .map((chapter) => {
       const selectable = isChapterSelectable(chapter);
       const checked = state.selectedChapterIds.has(chapter.id) ? "checked" : "";
@@ -2282,7 +2376,7 @@ function renderChapters() {
         </article>
       `;
     })
-    .join("");
+    .join(""));
 
   renderSelectionTools();
 }
@@ -2335,16 +2429,16 @@ function renderEvents() {
   $("#activityStatus").textContent = state.events.length ? "Live" : "Idle";
 
   if (!state.events.length) {
-    list.innerHTML = `
+    setHtml(list, `
       <div class="empty-state">
         <strong>No activity yet</strong>
         <p>Checks, downloads, and errors will stream into this log as the worker runs.</p>
       </div>
-    `;
+    `);
     return;
   }
 
-  list.innerHTML = state.events
+  setHtml(list, state.events
     .map(
       (event) => {
         const tone = eventTone(event);
@@ -2365,7 +2459,7 @@ function renderEvents() {
       `;
       },
     )
-    .join("");
+    .join(""));
 }
 
 function renderQueueDrawer() {
@@ -2376,11 +2470,13 @@ function renderQueueDrawer() {
 
   const downloading = Array.isArray(state.queue.downloading) ? state.queue.downloading : [];
   const pending = Array.isArray(state.queue.pending) ? state.queue.pending : [];
-  const totalActivity = downloading.length + pending.length;
+  const downloadingCount = Number(state.queue.downloading_count || 0);
+  const pendingCount = Number(state.queue.pending_count || 0);
+  const pendingShown = pending.slice(0, 30);
 
   title.textContent = "Activity";
-  summary.textContent = totalActivity
-    ? `${downloading.length} downloading · ${pending.length} pending`
+  summary.textContent = downloadingCount + pendingCount
+    ? `${downloadingCount} downloading · ${pendingCount} pending`
     : getNextScanLabel();
   drawer.classList.toggle("hidden", !state.activityDrawerOpen);
 
@@ -2397,9 +2493,8 @@ function renderQueueDrawer() {
         .join("")
     : `<div class="empty-state"><strong>No downloads in progress</strong><p>Queued downloads will appear here while packaging is active.</p></div>`;
 
-  const pendingMarkup = pending.length
-    ? pending
-        .slice(0, 30)
+  const pendingMarkup = pendingShown.length
+    ? pendingShown
         .map(
           (chapter) => `
             <article class="activity-drawer-row tone-pending">
@@ -2408,10 +2503,13 @@ function renderQueueDrawer() {
             </article>
           `,
         )
-        .join("")
+        .join("") +
+      (pendingCount > pendingShown.length
+        ? `<p class="field-hint">And ${pendingCount - pendingShown.length} more waiting.</p>`
+        : "")
     : `<div class="empty-state"><strong>No pending chapters</strong><p>The queue is clear right now.</p></div>`;
 
-  drawer.innerHTML = `
+  setHtml(drawer, `
     <div class="activity-drawer-inner">
       <div class="activity-drawer-heading">
         <div>
@@ -2426,20 +2524,20 @@ function renderQueueDrawer() {
         <section class="activity-drawer-section">
           <div class="activity-drawer-section-head">
             <strong>Downloading</strong>
-            <span>${downloading.length}</span>
+            <span>${downloadingCount}</span>
           </div>
           <div class="activity-drawer-list">${downloadingMarkup}</div>
         </section>
         <section class="activity-drawer-section">
           <div class="activity-drawer-section-head">
             <strong>Pending</strong>
-            <span>${pending.length}</span>
+            <span>${pendingCount}</span>
           </div>
           <div class="activity-drawer-list">${pendingMarkup}</div>
         </section>
       </div>
     </div>
-  `;
+  `);
 }
 
 function toggleActivityDrawer(forceOpen) {
@@ -2481,31 +2579,49 @@ function summarizeEvent(event) {
     ? composeEventDetail(event.series_title, trimSeriesPrefix(event.series_title, event.chapter_title))
     : event.series_title || raw;
 
-  if (normalized.includes("no new chapters")) {
+  const withReason = (subject, reason) => [subject, reason].filter(Boolean).join(": ");
+
+  if (normalized.startsWith("check failed")) {
+    return {
+      title: "Scan failed",
+      detail: withReason(event.series_title, raw.replace(/^check failed:\s*/i, "")),
+    };
+  }
+
+  if (normalized.startsWith("download failed")) {
+    const prefix = `Download failed for ${event.chapter_title || ""}: `;
+    const reason = event.chapter_title && raw.startsWith(prefix) ? raw.slice(prefix.length) : "";
+    return {
+      title: "Failed to download",
+      detail: reason ? withReason(chapterDetail, reason) : raw,
+    };
+  }
+
+  if (/^(backup )?source .+ failed/.test(normalized)) {
+    return {
+      title: "Source unavailable",
+      detail: withReason(event.series_title, raw),
+    };
+  }
+
+  if (normalized.startsWith("no new chapters")) {
     return {
       title: "No new chapters",
       detail: event.series_title || raw,
     };
   }
 
-  if (normalized.includes("queued")) {
-    return {
-      title: "Queued chapter",
-      detail: chapterDetail,
-    };
-  }
-
-  if (normalized.includes("downloaded")) {
+  if (normalized.startsWith("packaged")) {
     return {
       title: "Downloaded",
       detail: chapterDetail,
     };
   }
 
-  if (normalized.includes("failed")) {
+  if (normalized.startsWith("downloading")) {
     return {
-      title: "Failed to download",
-      detail: chapterDetail || raw,
+      title: "Downloading",
+      detail: chapterDetail,
     };
   }
 
@@ -2551,9 +2667,9 @@ function composeEventDetail(seriesTitle, chapterDetail) {
 function eventTone(event) {
   const normalized = String(event.message || "").toLowerCase();
   if (event.level === "error" || normalized.includes("failed")) return "failed";
-  if (normalized.includes("queued")) return "queued";
-  if (normalized.includes("downloaded")) return "downloaded";
-  if (normalized.includes("found") || normalized.includes("discovered") || normalized.includes("no new chapters")) return "found";
+  if (normalized.startsWith("packaged")) return "downloaded";
+  if (normalized.startsWith("discovered") || normalized.startsWith("no new chapters")) return "found";
+  if (normalized.startsWith("queued") || normalized.startsWith("downloading")) return "queued";
   return "info";
 }
 
@@ -2639,6 +2755,9 @@ function buildSeriesNote(series) {
 function buildChapterCountLabel(selected, visibleCount, filteredCount) {
   if (!selected) {
     return "Select a series to see the queue.";
+  }
+  if (state.chaptersSeriesId !== selected.id) {
+    return "Loading chapters…";
   }
   if (!state.chapters.length) {
     return "No chapters indexed yet.";
@@ -3134,14 +3253,13 @@ async function exportLibrarySnapshot() {
     },
   });
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || "Unable to export the library.");
+    throw new Error(readErrorMessage(await response.text()) || "Unable to export the library.");
   }
 
   const blob = await response.blob();
   const fileName =
     fileNameFromDisposition(response.headers.get("Content-Disposition")) ||
-    `tcbscanner-library-${new Date().toISOString().replaceAll(":", "-")}.json`;
+    `sakurarr-library-${new Date().toISOString().replaceAll(":", "-")}.json`;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -3166,7 +3284,7 @@ async function importLibrarySnapshot(file) {
     method: "POST",
     body: JSON.stringify(payload),
   });
-  return result.counts || { series: 0, chapters: 0, events: 0, settings: 0 };
+  return { ...result.counts, backup: result.backup || "" };
 }
 
 function handleError(error, prefix = "Something went wrong.") {
@@ -3313,11 +3431,16 @@ async function selectSeries(seriesId, tab = "chapters") {
   if (state.selectedSeriesId !== seriesId) {
     state.selectedSeriesId = seriesId;
     state.chapterFilter = "all";
-    await loadChaptersForSeries(seriesId);
+    state.chapters = [];
+    state.chaptersSeriesId = null;
   }
   setFocusTab(tab);
   renderAll();
   if (window.matchMedia("(max-width: 1019px)").matches) setMobileView("queue");
+  await syncChapters();
+  renderAll();
+  const selected = getSelectedSeries();
+  if (selected) void queueArtworkHydration([selected]);
 }
 
 async function runSidebarSearch(query) {
@@ -3345,6 +3468,7 @@ async function runSidebarSearch(query) {
 
   try {
     const result = await api(`/api/search?query=${encodeURIComponent(cleaned)}&limit=12`);
+    if (state.sidebarSearchQuery !== cleaned) return;
     state.sidebarSearchResults = result;
     const localCount = Number(result.library_matches?.length || 0);
     const remoteCount = Number(result.source_matches?.length || 0);
@@ -3367,8 +3491,11 @@ async function runSidebarSearch(query) {
     setSearchMeta(`Search failed for "${cleaned}".`);
     throw error;
   } finally {
-    state.sidebarSearching = false;
-    renderAll();
+    // A newer search keeps its own progress message.
+    if (state.sidebarSearchQuery === cleaned || !state.sidebarSearchQuery) {
+      state.sidebarSearching = false;
+      renderAll();
+    }
   }
 }
 
@@ -3382,6 +3509,7 @@ async function loadSeriesHistory(force = false) {
   renderSidebar();
   try {
     const response = await api(`/api/events?series_id=${selected.id}&limit=80`);
+    if (state.selectedSeriesId !== selected.id) return;
     state.sidebarHistory = response.events || [];
     state.sidebarHistoryLoadedFor = selected.id;
   } finally {
@@ -3397,6 +3525,10 @@ function listen(element, eventName, handler) {
   });
 }
 
+$("#optionsForm").addEventListener("input", (event) => {
+  if (event.target.name) unsavedSettings.add(event.target.name);
+});
+
 listen($("#optionsForm"), "submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
@@ -3410,6 +3542,7 @@ listen($("#optionsForm"), "submit", async (event) => {
       komga_url: String(form.get("komga_url") || "").trim(),
     }),
   });
+  unsavedSettings.clear();
   setNotice("Global defaults saved.", "success");
   await refreshAll({ quiet: true });
 });
@@ -3429,17 +3562,23 @@ listen($("#importLibraryFile"), "change", async (event) => {
   if (!file) return;
 
   const confirmed = window.confirm(
-    "Importing a library snapshot will replace your entire current library, activity history, and saved settings. Continue?",
+    "Importing a library snapshot will replace your entire current library, activity history, and saved settings. The current library is backed up on the server first. Continue?",
   );
   if (!confirmed) {
     input.value = "";
     return;
   }
 
-  const counts = await importLibrarySnapshot(file);
-  input.value = "";
+  let counts;
+  try {
+    counts = await importLibrarySnapshot(file);
+  } finally {
+    // Clear the field so the same file can be chosen again.
+    input.value = "";
+  }
+  unsavedSettings.clear();
   setNotice(
-    `Imported ${Number(counts?.series || 0)} series and ${Number(counts?.chapters || 0)} chapters from the snapshot.`,
+    `Imported ${Number(counts.series || 0)} series and ${Number(counts.chapters || 0)} chapters.${counts.backup ? ` The previous library was saved to ${counts.backup}.` : ""}`,
     "success",
   );
   await refreshAll({ quiet: true });
@@ -3488,6 +3627,13 @@ $("#seriesList").addEventListener("keydown", (event) => {
   card.click();
 });
 
+function confirmSeriesDelete(series) {
+  if (!series) return false;
+  return window.confirm(
+    `Delete ${series.title} from Sakurarr? Its chapter list and history will be removed. CBZ files already downloaded stay on disk.`,
+  );
+}
+
 listen($("#selectedSeriesPanel"), "click", async (event) => {
   const tabButton = event.target.closest("button[data-tab]");
   if (tabButton) {
@@ -3526,8 +3672,7 @@ listen($("#selectedSeriesPanel"), "click", async (event) => {
   }
 
   if (button.dataset.action === "delete") {
-    const confirmed = window.confirm("Delete this tracked series and its indexed chapter history?");
-    if (!confirmed) return;
+    if (!confirmSeriesDelete(state.series.find((item) => item.id === seriesId))) return;
     await api(`/api/series/${seriesId}`, { method: "DELETE" });
     setNotice("Series removed from the scanner.", "success");
   }
@@ -3766,11 +3911,12 @@ listen($("#sidebarPanel"), "submit", async (event) => {
   event.preventDefault();
 
   if (form.id === "localImportForm") {
+    // Read the form first: redrawing moves its fields into a new form.
+    const formData = new FormData(form);
     state.localImportBusy = true;
     state.localImportMessage = "";
     renderSidebar();
     try {
-      const formData = new FormData(form);
       const response = await api("/api/library/import-series", {
         method: "POST",
         body: JSON.stringify({
@@ -3797,16 +3943,19 @@ listen($("#sidebarPanel"), "submit", async (event) => {
   }
 
   if (form.id === "readingListForm") {
+    // Read the form first: redrawing moves its fields into a new form.
+    const data = new FormData(form);
     state.readingListBusy = true;
     state.readingListMessage = "";
     renderSidebar();
     try {
-      const data = new FormData(form);
       const provider = String(data.get("provider") || "anilist");
       const file = data.get("file");
-      if (provider === "anilist" && !file && String(data.get("username") || "").trim()) {
+      // An empty file field still yields a File, just without any contents.
+      const hasFile = file instanceof File && file.size > 0;
+      if (provider === "anilist" && !hasFile && String(data.get("username") || "").trim()) {
         state.readingListPreview = await api(`/api/library/reading-list/anilist/${encodeURIComponent(String(data.get("username")).trim())}`, { method: "POST", body: JSON.stringify({}) });
-      } else if (file instanceof File && file.size) {
+      } else if (hasFile) {
         state.readingListPreview = await api("/api/library/reading-list/preview", {
           method: "POST",
           body: JSON.stringify({ provider, filename: file.name, contents: await file.text() }),
@@ -3814,6 +3963,7 @@ listen($("#sidebarPanel"), "submit", async (event) => {
       } else {
         throw new Error(provider === "anilist" ? "Enter a public AniList username or choose an export file." : "Choose a reading-list export file.");
       }
+      readingListPreviewId += 1;
     } catch (error) {
       state.readingListMessage = error.message || "Could not read that export.";
       state.readingListPreview = null;
@@ -4151,7 +4301,7 @@ listen($("#sidebarPanel"), "click", async (event) => {
   if (actionButton.dataset.sidebarAction === "reset-series") {
     const deleteFiles = Boolean($("#resetDeleteFiles")?.checked);
     const warning = deleteFiles
-      ? `Clear every indexed chapter for ${selected.title} and permanently delete its recorded CBZ files?`
+      ? `Clear every indexed chapter for ${selected.title} and permanently delete its recorded CBZ files? Those chapters will be downloaded again from the current sources.`
       : `Clear every indexed chapter and error for ${selected.title}, keep its CBZ files, and rescan now?`;
     if (!window.confirm(warning)) return;
     const result = await api(`/api/series/${selected.id}/reset`, {
@@ -4162,14 +4312,15 @@ listen($("#sidebarPanel"), "click", async (event) => {
       `Cleared ${Number(result.removed_records || 0)} chapter records${deleteFiles ? ` and deleted ${Number(result.deleted_files || 0)} files` : ""}. Rescan queued.`,
       "success",
     );
+    const deleteFilesInput = $("#resetDeleteFiles");
+    if (deleteFilesInput) deleteFilesInput.checked = false;
     state.selectedChapterIds.clear();
     await refreshAll({ quiet: true });
     return;
   }
 
   if (actionButton.dataset.sidebarAction === "delete") {
-    const confirmed = window.confirm("Delete this tracked series and its indexed chapter history?");
-    if (!confirmed) return;
+    if (!confirmSeriesDelete(selected)) return;
     await api(`/api/series/${selected.id}`, { method: "DELETE" });
     setNotice("Series removed from the scanner.", "success");
     await refreshAll({ quiet: true });
@@ -4232,5 +4383,8 @@ initMobileNavigation();
 renderAll();
 void refreshAll();
 setInterval(() => {
-  void refreshAll({ quiet: true, background: true });
+  if (!document.hidden) void refreshAll({ quiet: true, background: true });
 }, 8000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refreshAll({ quiet: true, background: true });
+});
