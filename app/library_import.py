@@ -11,7 +11,7 @@ from typing import Any
 
 from . import catalog, scraper
 from .downloader import MangaDownloader
-from .library_folders import FolderScan, chapters_in_names, find_comic_folders, title_from_folder
+from .library_folders import FolderScan, chapters_in_names, find_comic_folders, is_special_edition, title_from_folder
 from .store import Store, canonical_chapter_key
 
 CHECK_HOURS = {"hourly": 1, "6h": 6, "daily": 24}
@@ -128,6 +128,8 @@ class LibraryImport:
             before = known.get(path)
             if before is None:
                 added.append((path, len(names)))
+            elif before["state"] == "certain" and is_special_edition(folder):
+                self.store.set_found_match(path, "uncertain", None)
             elif before["state"] == "none" and (search_again or str(before["searched_at"] or "") < retry_before):
                 self.store.set_found_match(path, "searching", None)
             elif before["match"] and before["file_count"] != len(names):
@@ -235,7 +237,7 @@ class LibraryImport:
         if len(exact) == 1 and not exact[0]["library_id"]:
             match = await self.count_chapters(path, exact[0])
             numbers = len(found["numbers"])
-            if numbers and match["have"] >= numbers * CERTAIN_SHARE:
+            if numbers and match["have"] >= numbers * CERTAIN_SHARE and not is_special_edition(Path(path)):
                 state = "certain"
             candidates[candidates.index(exact[0])] = match
         current = self.store.get_found_folder(path)

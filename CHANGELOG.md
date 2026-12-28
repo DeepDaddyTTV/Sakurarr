@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.11.1
+
+### Fixed
+
+- Library import no longer ticks a folder with a color edition, such as "Title (Color)". Its title and chapter numbers are the same as the normal edition, so you choose the series.
+
 ## 2.11.0
 
 ### Added

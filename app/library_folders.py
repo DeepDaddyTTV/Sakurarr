@@ -25,6 +25,7 @@ VOLUME = re.compile(r"\b(?:v|vol\.?|volume)\s*\d", re.IGNORECASE)
 RELEASE_VERSION = re.compile(r"(?<=\d)\s*v\d+\b", re.IGNORECASE)
 CHAPTER_RANGE = re.compile(r"(?<![\w.])0*(\d{1,5})\s*[-–+&]\s*0*(\d{1,5})$")
 MAX_RANGE = 20
+SPECIAL_EDITION = re.compile(r"\b(?:full[\s-]*)?colou?r(?:ed|s)?\b", re.IGNORECASE)
 # A folder inside a series folder, such as "Volume 2", says nothing about the title.
 PART_FOLDER = re.compile(r"(?:v|vol\.?|volumes?|seasons?|s|parts?|chapters?|ch\.?)[\s._-]*\d*", re.IGNORECASE)
 
@@ -85,6 +86,11 @@ def find_comic_folders(roots: Iterable[Path], skip: Iterable[Path] = ()) -> Fold
         if root not in scan.folders:
             look(root, SEARCH_DEPTH, True)
     return scan
+
+
+def is_special_edition(folder: Path) -> bool:
+    """A color edition has the title and numbers of the normal one, so neither can tell them apart."""
+    return bool(SPECIAL_EDITION.search(folder.name))
 
 
 def title_from_folder(folder: Path) -> str:

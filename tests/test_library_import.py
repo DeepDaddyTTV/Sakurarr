@@ -120,6 +120,17 @@ def test_folders_are_found_and_matched(folders: Path, monkeypatch: pytest.Monkey
     assert f"New folder found: {folders / 'Harbor'}, 2 files. It is waiting in Library import." in messages()
 
 
+def test_color_edition_waits_for_the_person(folders: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    add_comics(folders / "Harbor (Color)", "Harbor 1.cbz")
+    fake_sites(monkeypatch, {"Harbor": [1]})
+    found_color = check_folders()["Harbor (Color)"]
+    assert (found_color["state"], found_color["match"]) == ("uncertain", None)
+
+    # One that an earlier version called certain is corrected at the next check.
+    main.store.set_found_match(found_color["path"], "certain", found_color["candidates"][0])
+    assert check_folders()["Harbor (Color)"]["state"] == "uncertain"
+
+
 def test_checking_again_forgets_deleted_folders_and_counts_new_files(
     folders: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
