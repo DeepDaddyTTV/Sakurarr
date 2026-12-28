@@ -56,6 +56,6 @@ Sakurarr opens with an empty library. Next, [add a series](add-a-series.html) or
 
 Every other option is on [Docker settings](docker-settings.html).
 
-## If you installed it as TCBScanner
+## If you installed it under an older name
 
-Sakurarr used to be called TCBScanner. A service named `tcbscanner` and settings that start with `TCB_` keep working, so you do not have to rename anything.
+The service and container can have any name, and settings that start with `TCB_` keep working, so you do not have to rename anything.
