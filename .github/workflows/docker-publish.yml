@@ -3,11 +3,11 @@ name: Build Docker Image
 on:
   push:
     branches:
-      - main
+      - dev
   workflow_dispatch:
     inputs:
-      publish_dev:
-        description: Publish the selected branch to the moving dev channel
+      publish_latest:
+        description: Publish the latest branch as the stable image (needs release approval)
         type: boolean
         required: true
         default: false
@@ -34,13 +34,22 @@ jobs:
           APP_VERSION="$(tr -d '\r\n' < VERSION)"
           echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Validate manual build request
-        if: github.event_name == 'workflow_dispatch'
+      # dev publishes on every push. latest publishes only from a manual run.
+      - name: Check the branch
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ] && [ "${{ inputs.publish_dev }}" != "true" ]; then
-            echo "Manual builds from a non-main branch require publish_dev=true."
-            exit 1
-          fi
+          case "$GITHUB_REF" in
+            refs/heads/dev) ;;
+            refs/heads/latest)
+              if [ "${{ inputs.publish_latest }}" != "true" ]; then
+                echo "Publishing the stable image requires publish_latest=true."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Images are published only from the dev and latest branches."
+              exit 1
+              ;;
+          esac
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -57,9 +66,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publish_dev) }}
-            type=raw,value=${{ steps.version.outputs.app_version }},enable=${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.publish_dev) }}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=raw,value=${{ steps.version.outputs.app_version }},enable=${{ github.ref == 'refs/heads/dev' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/latest' }}
             type=sha,prefix=sha-
 
       - name: Build and push

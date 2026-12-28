@@ -49,7 +49,7 @@ Open [http://localhost:18080](http://localhost:18080).
 
 Compose settings:
 
-- `image`: Incremental builds use `ghcr.io/deepdaddyttv/sakurarr:dev`. Stable tags are reserved for approved major releases.
+- `image`: `ghcr.io/deepdaddyttv/sakurarr:dev` is built from the `dev` branch and holds the version being tested. `:latest` is published from the `latest` branch once a version is approved as stable.
 - `container_name`: Friendly Docker container name.
 - `restart`: Keeps the scanner running after Docker or host restarts.
 - `user`: Runs the container as `root` by default so mounted manga folders can be written even when the host folder owner does not match a container user.
