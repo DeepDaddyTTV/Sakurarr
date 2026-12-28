@@ -376,6 +376,10 @@ class SeriesReset(BaseModel):
     rescan: bool = True
 
 
+class OldFiles(BaseModel):
+    files: list[str] = Field(min_length=1, max_length=10_000)
+
+
 class LocalSeriesImport(BaseModel):
     folder_path: str = Field(min_length=1, max_length=2000)
     title: str = Field(min_length=1, max_length=120)
@@ -1201,6 +1205,31 @@ async def reset_series(series_id: int, payload: SeriesReset) -> dict[str, Any]:
         "missing_files": missing_files,
         "rescan_queued": payload.rescan,
     }
+
+
+@app.get("/api/series/{series_id}/old-files")
+async def list_old_files(series_id: int) -> dict[str, Any]:
+    """Files whose chapter is not on the source's list. Nothing is deleted."""
+    if not store.get_series(series_id):
+        raise HTTPException(status_code=404, detail="Series not found.")
+    try:
+        files = await downloader.find_old_files(series_id)
+        size = await asyncio.to_thread(lambda: sum(path.stat().st_size for path in files))
+    except FileNotFoundError:
+        files, size = [], 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"files": [path.name for path in files], "size_label": format_file_size(size)}
+
+
+@app.post("/api/series/{series_id}/old-files/delete")
+async def delete_old_files(series_id: int, payload: OldFiles) -> dict[str, int]:
+    if not store.get_series(series_id):
+        raise HTTPException(status_code=404, detail="Series not found.")
+    try:
+        return {"deleted": await downloader.delete_old_files(series_id, payload.files)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/series/{series_id}/chapters")

@@ -295,11 +295,14 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .f ::placeholder { color: var(--mute); }
 .ckb { display: flex; align-items: center; gap: 10px; font-size: 13px; margin-bottom: 12px; }
 .ckb input { width: 17px; height: 17px; accent-color: var(--pri); flex: none; }
+.f > .ckb { display: flex; margin-bottom: 0; }
+.f .ckb input[type="checkbox"] { width: 17px; min-height: 17px; padding: 0; }
 .tokens { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .tokens button { font: 500 11px/1 ui-monospace, monospace; padding: 5px 7px; border-radius: 5px; background: var(--on); border: 1px solid var(--line); color: var(--soft); }
 .tokens button:hover { color: var(--ink); border-color: var(--line2); }
 .match { min-height: 22px; }
 .match .sub { margin: 0; }
+.files { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; list-style: none; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
 .choices { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
 .choices button { text-align: left; padding: 8px 10px; border-radius: 8px; background: var(--on); }
 .choices button:hover { background: var(--line); }

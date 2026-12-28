@@ -249,13 +249,13 @@ export function openDialog({ title, body, footer = "", name = "", wide = true, o
 
 on("submit", { none: () => {} });
 
-export function confirmAction({ title, body, action, danger = false, checkbox = "" }) {
+export function confirmAction({ title, body, action, danger = false, checkbox = "", list = [] }) {
   return new Promise((resolve) => {
     let answer = null;
     const dialog = openDialog({
       title,
       wide: false,
-      body: `<p>${esc(body)}</p>${checkbox ? `<label class="ckb"><input type="checkbox" name="extra" />${esc(checkbox)}</label>` : ""}`,
+      body: `<p>${esc(body)}</p>${list.length ? `<ul class="files" tabindex="0" aria-label="Files">${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul>` : ""}${checkbox ? `<label class="ckb"><input type="checkbox" name="extra" />${esc(checkbox)}</label>` : ""}`,
       footer: `<span class="sp"></span><button class="btn" type="button" data-click="close-dialog">Cancel</button><button class="btn ${danger ? "d" : "p"}" type="button" data-answer>${esc(action)}</button>`,
       onClose: () => resolve(answer),
     });

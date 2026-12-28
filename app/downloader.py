@@ -53,6 +53,8 @@ class MangaDownloader:
         self.identities = identities or CanonicalIdentities()
         self._download_lock = asyncio.Lock()
         self._cancelled_series: set[int] = set()
+        # Old files last shown to the person, by series: only these may be deleted.
+        self._old_files: dict[int, set[Path]] = {}
         self._removed_chapters: set[int] = set()
         # Pages saved so far for the chapter being downloaded: id -> (done, total).
         self.page_progress: dict[int, tuple[int, int]] = {}
@@ -266,6 +268,80 @@ class MangaDownloader:
             )
         return found
 
+    async def find_old_files(self, series_id: int) -> list[Path]:
+        """List comics in the series folder whose chapter is not on the sources' own list."""
+        series = self.store.get_series(series_id)
+        if not series or not str(series.get("source_url") or "").strip():
+            raise ValueError("Add a source first.")
+        _, chapters, _, complete = await self._discover_series_chapters(series)
+        if not complete:
+            raise ValueError("Not every source answered, so the old files are not known. Try again later.")
+        folder = self._series_folder(self.identities.resolve(series, self.library_roots))
+        found = await asyncio.to_thread(self._old_files_in, folder, series, chapters)
+        self._old_files[series_id] = found
+        return sorted(found)
+
+    def _old_files_in(
+        self, folder: Path, series: dict[str, Any], chapters: list[dict[str, object]]
+    ) -> set[Path]:
+        if folder in self.library_roots:
+            raise ValueError("This series shares its folder with the whole library.")
+        numbers = {canonical_chapter_key(chapter["chapter_key"]) for chapter in chapters}
+        resolved = self.identities.resolve(series, self.library_roots)
+        template = str(series.get("naming_format") or self.store.get_default_naming_format())
+        names = {
+            render_naming_template(
+                resolved,
+                canonical_chapter(resolved, {**chapter, "display_title": chapter["title"]}),
+                template,
+                0,
+            ).casefold()
+            for chapter in chapters
+        }
+        records = {str(item["cbz_path"]): item for item in self.store.downloaded_files()}
+        found: set[Path] = set()
+        for path in folder.iterdir():
+            if path.suffix.lower() != ".cbz" or path.is_symlink() or not path.is_file():
+                continue
+            record = records.get(str(path))
+            if record:
+                same_series = int(record["series_id"]) == int(series["id"])
+                if same_series and canonical_chapter_key(record["chapter_key"]) not in numbers:
+                    found.add(path)
+                continue
+            number, _ = scraper.parse_chapter_key(path.stem, path.stem)
+            # A name without a clear number may be anything, so it is left alone.
+            if (
+                path.name.casefold() not in names
+                and number[:1].isdigit()
+                and canonical_chapter_key(number) not in numbers
+            ):
+                found.add(path)
+        return found
+
+    async def delete_old_files(self, series_id: int, names: list[str]) -> int:
+        """Delete files a person has just been shown by find_old_files, and nothing else."""
+        shown = {path.name: path for path in self._old_files.pop(series_id, set())}
+        if not names or not set(names) <= set(shown):
+            raise ValueError("The list of old files has changed. Look at it again first.")
+        files = {str(item["cbz_path"]): item for item in self.store.downloaded_files()}
+        deleted = 0
+        for name in names:
+            path = shown[name]
+            try:
+                await asyncio.to_thread(path.unlink, missing_ok=True)
+            except OSError as exc:
+                self.store.add_event(series_id, None, "error", f"Could not delete {name}: {exc}")
+                continue
+            deleted += 1
+            record = files.get(str(path))
+            if record:
+                self.store.mark_files_gone(series_id, [record])
+                self.store.remove_unlisted(series_id, [{"id": record["id"], "status": "skipped"}])
+        files_deleted = "1 old file" if deleted == 1 else f"{deleted:,} old files"
+        self.store.add_event(series_id, None, "info", f"Deleted {files_deleted} not on the sources' own list.")
+        return deleted
+
     async def download_pending(self, series_id: int) -> None:
         """Download a series' queue, taking turns with other series after each chapter."""
         generation = self._library_generation
@@ -340,6 +416,7 @@ class MangaDownloader:
     def library_replaced(self) -> None:
         """Stop running work from writing into a newly imported library."""
         self._library_generation += 1
+        self._old_files.clear()
 
     def _is_current(self, series_id: int, generation: int) -> bool:
         return (

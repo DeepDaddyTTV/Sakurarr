@@ -247,3 +247,46 @@ def test_new_chapters_use_a_file_that_is_already_there(
     request("POST", f"/api/series/{series_id}/check")
     assert statuses(series_id) == {"1": "downloaded", "2": "downloaded"}
     assert (library / "A" / "A - Ch. 0001.cbz").read_bytes() == before
+
+
+def test_old_files_are_listed_first_and_only_those_can_be_deleted(
+    library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main.store.set_setting("default_naming_format", "{SeriesName} - Ch. {ChapterNumberPadded}")
+    series_id = add_files(library, "A", 1, 2, 3)
+    folder = library / "A"
+    # 5 was left without a record. 2 has a second copy, and the note has no clear number.
+    for name in ("A - Ch. 0005.cbz", "A - Ch. 0002.cbz", "Artbook.cbz", "cover.jpg", "A - Ch. S2-0001.cbz"):
+        (folder / name).write_bytes(b"x")
+    fake_scan(monkeypatch, [chapter(1), chapter(2), {**chapter("S2-1"), "title": "Chapter 1 S2"}])
+    path = f"/api/series/{series_id}/old-files"
+
+    listed = request("GET", path).json()
+    assert listed["files"] == ["3.cbz", "A - Ch. 0005.cbz"]
+    assert (folder / "3.cbz").exists()
+
+    for wrong in (["1.cbz"], ["../B/1.cbz"], ["3.cbz", "1.cbz"]):
+        request("GET", path)
+        assert request("POST", f"{path}/delete", json={"files": wrong}).status_code == 409
+    assert (folder / "3.cbz").exists()
+    # Without a fresh list, nothing can be deleted.
+    assert request("POST", f"{path}/delete", json={"files": ["3.cbz"]}).status_code == 409
+
+    request("GET", path)
+    assert request("POST", f"{path}/delete", json={"files": listed["files"]}).json() == {"deleted": 2}
+    assert sorted(item.name for item in folder.iterdir()) == [
+        "1.cbz", "2.cbz", "A - Ch. 0002.cbz", "A - Ch. S2-0001.cbz", "Artbook.cbz", "cover.jpg",
+    ]
+    assert statuses(series_id) == {"1": "downloaded", "2": "downloaded"}
+
+
+def test_old_files_are_not_guessed_when_a_source_fails(
+    library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(url: str, **_: object) -> None:
+        raise ValueError("offline")
+
+    monkeypatch.setattr(scraper, "discover_chapters", fail)
+    series_id = add_files(library, "A", 1)
+    assert request("GET", f"/api/series/{series_id}/old-files").status_code == 409
+    assert (library / "A" / "1.cbz").exists()

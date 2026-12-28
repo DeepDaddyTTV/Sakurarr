@@ -1,7 +1,7 @@
 // The Edit dialog, and the form parts it shares with Add new.
 
 import { imageUrl, posterChoices } from "./art.js";
-import { busy, confirmAction, esc, field, get, notify, on, openDialog, options, post, send, state, webLink } from "./core.js";
+import { busy, confirmAction, esc, field, get, notify, on, openDialog, options, plural, post, send, state, webLink } from "./core.js";
 import { siteName } from "./shared.js";
 import { refresh } from "./main.js";
 
@@ -231,7 +231,8 @@ export function openEditor(series) {
         ${matchField(series, series.metadata_provider_override || "")}
         ${namingField("naming_format", series.naming_format || "", `Default: ${state.settings.default_naming_format || ""}`)}
       </div>
-      <div class="f"><span>Poster</span><button class="btn" type="button" data-click="poster-open">Choose a different poster</button><div data-posters></div></div>`,
+      <div class="f"><span>Poster</span><button class="btn" type="button" data-click="poster-open">Choose a different poster</button><div data-posters></div></div>
+      ${series.local_only ? "" : `<div class="f"><span>Old files</span><label class="ckb"><input type="checkbox" name="delete_old" />Delete files that are not on the source’s chapter list</label><small>You see which files before anything is deleted.</small></div>`}`,
     footer: `<button class="btn" type="button" data-click="reset-series" ${series.local_only ? "disabled" : ""}>Clear chapter list and rescan</button><span class="sp"></span><button class="btn" type="button" data-click="close-dialog">Cancel</button><button class="btn p" type="submit">Save</button>`,
   });
   const form = dialog.querySelector("form");
@@ -261,11 +262,30 @@ on("submit", {
     if (values.monitor.value !== values.monitor.dataset.was) payload.monitor = values.monitor.value;
     await busy(event.submitter, () => send("PUT", `/api/series/${series.id}`, payload));
     form.closest("dialog").close();
-    const sourcesChanged = source && (source !== series.source_url || payload.backup_source_urls.join() !== series.backup_source_urls.join());
+    const sourcesChanged = source && (source !== series.source_url || payload.backup_source_urls.join() !== series.backup_source_urls.join() || payload.preferred_translator !== (series.preferred_translator || "auto"));
     notify(sourcesChanged ? "Saved. Reading the chapter list again." : "Saved.", "success");
+    const deleteOld = Boolean(values.delete_old?.checked) && source;
     await refresh();
+    if (deleteOld) await offerOldFiles(series);
   },
 });
+
+async function offerOldFiles(series) {
+  notify(`Looking for old files of ${series.title}.`);
+  const { files, size_label: size } = await get(`/api/series/${series.id}/old-files`);
+  if (!files.length) return notify("There are no old files to delete.", "success");
+  const answer = await confirmAction({
+    title: `Delete ${plural(files.length, "old file")}?`,
+    body: `The source of ${series.title} does not list these chapters. Deleting them frees ${size} and cannot be undone.`,
+    list: files,
+    action: `Delete ${plural(files.length, "file")}`,
+    danger: true,
+  });
+  if (!answer) return notify("No files were deleted.");
+  const { deleted } = await post(`/api/series/${series.id}/old-files/delete`, { files });
+  notify(`Deleted ${plural(deleted, "old file")}.`, "success");
+  await refresh();
+}
 
 on("click", {
   "poster-open": async (button) => {
