@@ -33,7 +33,9 @@ Failed chapters are not tried again by themselves, unless a check finds them at 
 
 ## Files are missing from disk
 
-Sakurarr lists the chapters as downloaded, but cannot find the files. If a drive was disconnected, connect it again. If the files are gone, use the arrows beside each chapter to download it again.
+If a drive was disconnected, connect it again. A scan changes nothing while a drive looks offline.
+
+If only some files are gone, the next scan lists those chapters as **Missing** and gives the reason. They are not downloaded again on their own. Use **Download missing** on the series page, or the arrows beside one chapter. If a file comes back under its usual name, the next scan links it again.
 
 ## The wrong chapters are listed
 
@@ -43,6 +45,8 @@ The source may be a different series with a similar name.
 2. Press **Edit** again, then **Clear chapter list and rescan**.
 
 Your files stay on disk unless you tick the box to delete them.
+
+On Atsumaru, teams can number the same chapters differently. Sakurarr follows the preferred translator you chose, or the site's first team. To use other numbers, press **Edit** and pick another translator.
 
 ## You cannot sign in
 
