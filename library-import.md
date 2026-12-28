@@ -21,7 +21,7 @@ If you do not tick the box, chapters that are not in the folder are listed as **
 
 ### If a folder says "possible matches" or "No match found"
 
-Sakurarr picks a series only when the title is the same and at least 9 out of 10 files are on the source's list. Otherwise it waits. Press **Choose** or **Search** to:
+Sakurarr picks a series only when the title is the same and at least 9 out of 10 files are on the source's list. Otherwise it waits. It also waits for color editions, which have the same title and numbers as the normal one. Press **Choose** or **Search** to:
 
 - pick a series from the list, which shows how many of your files fit
 - search by another title, or paste a link to the series
