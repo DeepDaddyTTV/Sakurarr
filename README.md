@@ -67,10 +67,11 @@ Supported environment variables:
 - `LIBRARY_DIRS`: Comma-separated list of selectable library roots. Use `/manga,/manhwa` to keep manga and manhwa separate. When set, it takes precedence over `LIBRARY_DIR`.
 - `WORK_DIR`: Container path for temporary image downloads before packaging. Default: `/data/work`.
 - `TCB_SCHEDULER_INTERVAL_HOURS`: How often the background scheduler wakes up to look for due series, in hours. Default: `1`.
+- `AUTH_USERNAME` and `AUTH_PASSWORD`: Set both to require a sign-in. Leave both unset if a proxy already protects the app. Use HTTPS, because browsers send the password with every request. Default: no sign-in.
 - `TCB_REQUEST_DELAY`: Delay between source requests, in seconds. Default: `0.8`.
 - `APP_VERSION`: Version label shown in the footer. The GitHub image pipeline reads the release version from the root `VERSION` file.
 
-Downloads interrupted by a container or host restart are automatically returned to the pending queue when the app starts again.
+Downloads interrupted by a container or host restart, and chapters still waiting in the queue, continue when the app starts again.
 
 Reading lists can be imported from the add-series menu using CSV, JSON, or XML exports from Atsumaru, MyAnimeList, AniList, Kenmei, MangaUpdates, Kitsu, or Comick. Public AniList lists can also be imported by username. Imported titles remain paused until a supported chapter source is added in their settings; the import preserves list status and reading progress and never asks for provider credentials.
 
@@ -160,7 +161,7 @@ Leave `Download all found chapters` off when you want to pick specific chapters.
 
 Each series card also has a `Monitor` checkbox. Turn it on to keep checking for new chapters; turn it off when you only want manual scans.
 
-Series settings include a `Clear index and rescan` control for repairing a bad match or source. By default it removes the stored chapter index and immediately rescans while preserving existing CBZ files. An explicit checkbox is required to permanently delete the CBZ files recorded for that series.
+Series settings include a `Clear index and rescan` control for repairing a bad match or source. By default it removes the stored chapter index and immediately rescans while preserving existing CBZ files. An explicit checkbox is required to permanently delete the CBZ files recorded for that series; those chapters are then downloaded again.
 
 ## Naming Formats
 
@@ -168,7 +169,7 @@ Open the options menu in the web app to set the default CBZ naming format for ev
 
 The same global settings panel selects AniList, MangaUpdates, or Atsumaru as the default metadata provider. Individual series may inherit that default or override it without changing their primary or backup source URLs.
 
-The settings drawer also includes full-library JSON export/import controls. Import replaces the existing library, chapter index, activity history, and saved settings, so it works best for backups or sharing a full curated library state.
+The settings drawer also includes full-library JSON export/import controls. Import replaces the existing library, chapter index, activity history, and saved settings, so it works best for backups or sharing a full curated library state. The library being replaced is saved to `/data/backups` first, and the last 10 copies are kept.
 
 Default:
 
@@ -192,7 +193,7 @@ Available variables:
 - `{ChapterFullTitle}`: Full chapter title from the source page, such as `One Piece Chapter 1180 Omen`.
 - `{PageCount}`: Number of downloaded pages in the packaged CBZ.
 
-Unknown variables are ignored. File names are sanitized before writing to the manga library.
+Unknown variables are ignored. File names are sanitized before writing to the manga library. If a format gives two chapters the same name, the chapter number is added to the second one.
 
 ## API
 
