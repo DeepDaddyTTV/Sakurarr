@@ -131,6 +131,36 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .offline-note { display: none; margin-left: auto; font-weight: 500; font-size: 13px; }
 .offline .offline-note { display: block; }
 
+.account { position: relative; margin-left: auto; }
+.offline .account { margin-left: 0; }
+.account summary { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-right: -10px; border-radius: 8px; cursor: pointer; list-style: none; }
+.account summary::-webkit-details-marker { display: none; }
+.account form {
+  position: absolute; right: -10px; top: 48px; width: 180px;
+  padding: 6px; border-radius: 10px;
+  background: var(--card); border: 1px solid var(--line2);
+  box-shadow: 0 18px 40px -14px #000c;
+}
+.account button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 10px; border-radius: 6px; color: var(--ink); }
+.account button:hover { background: var(--on); }
+.account button:focus-visible { outline-color: var(--acc); }
+
+/* ---------- sign in ---------- */
+
+.sign-in { flex: 1; display: flex; align-items: flex-start; justify-content: center; padding: clamp(24px, 12vh, 120px) 16px 24px; }
+.sign-in .panel { width: 100%; max-width: 340px; border-radius: 12px; overflow: hidden; background: var(--card); border: 1px solid var(--line); box-shadow: 0 24px 60px -24px #000a; }
+.sign-in h1 { margin: 0; height: 92px; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--head); color: #fff; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.sign-in form { padding: 22px 24px 24px; }
+.sign-in .sub { text-align: center; margin-bottom: 16px; }
+.sign-in .f { margin-bottom: 12px; }
+.sign-in .f input { min-height: 44px; font-size: 16px; }
+.sign-in .remember { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; font-size: 13px; }
+.sign-in .ckb { margin: 0; min-height: 44px; }
+.sign-in .forgot { color: var(--acc); padding: 0; min-height: 44px; }
+.sign-in .btn { width: 100%; min-height: 44px; font-size: 14px; }
+.sign-in .problem { color: var(--why); font-size: 13px; margin: 12px 0 0; text-align: center; }
+.sign-in .help { margin: 14px 0 0; padding: 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--on); font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+
 /* ---------- menu ---------- */
 
 .main { flex: 1; display: flex; align-items: stretch; }

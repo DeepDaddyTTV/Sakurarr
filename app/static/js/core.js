@@ -90,6 +90,11 @@ export async function request(path, options = {}) {
   } catch {
     throw new Error("Sakurarr cannot be reached. Check that it is running.");
   }
+  if (response.status === 401) {
+    // The session ended. The part after # brings the person back to this page.
+    location.assign(`/login${location.hash}`);
+    return new Promise(() => {});
+  }
   if (!response.ok) {
     const message = readErrorMessage(await response.text());
     throw new Error(message || response.statusText || `The server returned error ${response.status}.`);

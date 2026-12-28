@@ -67,7 +67,7 @@ Supported environment variables:
 - `LIBRARY_DIRS`: Comma-separated list of selectable library roots. Use `/manga,/manhwa` to keep manga and manhwa separate. When set, it takes precedence over `LIBRARY_DIR`.
 - `WORK_DIR`: Container path for temporary image downloads before packaging. Default: `/data/work`.
 - `TCB_SCHEDULER_INTERVAL_HOURS`: How often the background scheduler wakes up to look for due series, in hours. Default: `1`.
-- `AUTH_USERNAME` and `AUTH_PASSWORD`: Set both to require a sign-in. Leave both unset if a proxy already protects the app. Use HTTPS, because browsers send the password with every request. Default: no sign-in.
+- `AUTH_USERNAME` and `AUTH_PASSWORD`: Set both to require a sign-in. Leave both unset if a proxy already protects the app. Browsers get a sign-in page, and Remember me keeps you signed in for 7 days after your last visit. Monitors and scripts can send the same username and password with Basic Auth. Changing either value signs everyone out. Use HTTPS so the password is not sent in the clear. Default: no sign-in.
 - `TCB_REQUEST_DELAY`: Delay between source requests, in seconds. Default: `0.8`.
 - `APP_VERSION`: Version shown on the System page. The GitHub image pipeline reads the release version from the root `VERSION` file.
 

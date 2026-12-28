@@ -1,28 +1,27 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hmac
 import json
 import os
 import re
 import zipfile
 from collections.abc import Coroutine
 from datetime import datetime, time, timedelta, timezone
+from functools import cache
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from .downloader import MangaDownloader, render_naming_template, resolve_library_folder
-from . import catalog, health, scraper
+from . import auth, catalog, health, scraper
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
@@ -132,30 +131,88 @@ folder_health: tuple[float, list[dict[str, Any]]] | None = None
 file_sizes_known = False
 
 
-def credentials_are_valid(header: str) -> bool:
-    scheme, _, encoded = header.partition(" ")
-    if scheme.lower() != "basic":
+def basic_login_is_valid(request: Request) -> bool:
+    supplied = auth.read_basic_header(request.headers.get("authorization", ""))
+    # A browser may still hold the password from the old popup. Ignoring it there makes Log out work.
+    if supplied is None or auth.is_browser(request) or auth.too_many_failures(request, "basic"):
         return False
-    try:
-        supplied = base64.b64decode(encoded, validate=True)
-    except ValueError:
-        return False
-    expected = f"{AUTH_USERNAME}:{AUTH_PASSWORD}".encode()
-    return hmac.compare_digest(supplied, expected)
+    if auth.credentials_match(*supplied, AUTH_USERNAME, AUTH_PASSWORD):
+        return True
+    auth.record_failure(request, "basic")
+    return False
+
+
+def login_required_response(request: Request) -> Response:
+    signs_in_with_page = auth.is_browser(request) or not request.headers.get("authorization")
+    if auth.wants_page(request) and signs_in_with_page:
+        return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
+    # Only offer Basic Auth to monitors and scripts, so browsers never show their own popup.
+    headers = {} if auth.looks_like_browser(request) else {"WWW-Authenticate": 'Basic realm="Sakurarr", charset="UTF-8"'}
+    return JSONResponse({"detail": "Sign in to use Sakurarr."}, status_code=401, headers=headers)
 
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
-    if AUTH_USERNAME and not credentials_are_valid(request.headers.get("authorization", "")):
-        return Response(
-            "Sign in to use Sakurarr.",
-            status_code=401,
-            headers={"WWW-Authenticate": 'Basic realm="Sakurarr", charset="UTF-8"'},
-        )
+    session = None
+    if AUTH_USERNAME:
+        token = request.cookies.get(auth.COOKIE_NAME, "")
+        session = auth.read_session(token, session_secret(), AUTH_USERNAME, AUTH_PASSWORD)
+        if not session and not auth.is_public(request.url.path) and not basic_login_is_valid(request):
+            return login_required_response(request)
     response = await call_next(request)
-    if request.url.path.startswith("/static/"):
+    if session and session[0] < auth.RENEW_BELOW_SECONDS and request.url.path not in {"/login", "/logout"}:
+        renewed = auth.create_session(session_secret(), AUTH_USERNAME, AUTH_PASSWORD, session[1])
+        auth.set_session_cookie(request, response, renewed, session[1])
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
         # Ask each time whether a file changed, so an update never mixes old and new parts.
         response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@cache
+def session_secret() -> bytes:
+    return auth.load_secret(DATA_DIR)
+
+
+@app.get("/login")
+async def login_page(request: Request) -> Response:
+    token = request.cookies.get(auth.COOKIE_NAME, "")
+    if not AUTH_USERNAME or auth.read_session(token, session_secret(), AUTH_USERNAME, AUTH_PASSWORD):
+        return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    page = Path(__file__).parent / "static" / "login.html"
+    return FileResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/login")
+async def log_in(request: Request) -> Response:
+    if not AUTH_USERNAME:
+        return RedirectResponse("/", status_code=303)
+    if auth.is_cross_site(request):
+        raise HTTPException(status_code=403, detail="Sign in from the Sakurarr page.")
+    if auth.too_many_failures(request, "form"):
+        return RedirectResponse("/login?error=wait", status_code=303)
+    body = await request.body()
+    if len(body) > 4096:
+        raise HTTPException(status_code=413, detail="That sign-in is too long.")
+    form = parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+    username, password = (form.get(name, [""])[0] for name in ("username", "password"))
+    if not auth.credentials_match(username.strip(), password, AUTH_USERNAME, AUTH_PASSWORD):
+        auth.record_failure(request, "form")
+        return RedirectResponse("/login?error=wrong", status_code=303)
+    auth.forget_failures(request, "form")
+    remember = "remember" in form
+    response = RedirectResponse("/", status_code=303)
+    token = auth.create_session(session_secret(), AUTH_USERNAME, AUTH_PASSWORD, remember)
+    auth.set_session_cookie(request, response, token, remember)
+    return response
+
+
+@app.post("/logout")
+async def log_out(request: Request) -> Response:
+    if auth.is_cross_site(request):
+        raise HTTPException(status_code=403, detail="Log out from the Sakurarr page.")
+    response = RedirectResponse("/login" if AUTH_USERNAME else "/", status_code=303)
+    auth.clear_session_cookie(request, response)
     return response
 
 
@@ -1272,6 +1329,7 @@ async def get_status() -> dict[str, Any]:
         "health_level": problems[0]["level"] if problems else "",
         "scan": scan_progress,
         "version": APP_VERSION,
+        "login_enabled": bool(AUTH_USERNAME),
     }
 
 

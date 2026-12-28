@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.9.0
+
+### New
+
+- A sign-in page replaces the browser's popup. It has Remember me, which keeps you signed in for 7 days after your last visit, and a note on where the password is set.
+- Log out from the account menu at the top right.
+- After 10 wrong passwords, signing in pauses for 5 minutes.
+
+### After you update
+
+- Your username and password stay the same. Sign in once on the new page in each browser.
+- Uptime monitors and scripts that use Basic Auth keep working without changes.
+
 ## 2.8.0
 
 ### A new layout

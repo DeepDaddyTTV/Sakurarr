@@ -25,6 +25,7 @@ const REFRESH_SECONDS = 5;
 
 const areas = Object.fromEntries(["nav", "toolbar", "body", "footer", "suggestions"].map((id) => [id, document.getElementById(id)]));
 const searchBox = document.getElementById("search");
+const accountMenu = document.getElementById("account");
 
 let started = false;
 let drawnPage = null;
@@ -107,6 +108,7 @@ async function loadEverything() {
   }
   state.status = status;
   state.series = series;
+  accountMenu.hidden = !status.login_enabled;
   const page = currentPage();
   await page.load?.();
   if (page === currentPage()) render();
@@ -211,6 +213,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeSuggestions();
     closeMenu();
+    accountMenu.open = false;
   }
   const typing = event.target.closest?.("input, textarea, select, dialog");
   if (event.key === "/" && !typing) {
@@ -228,6 +231,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".hs")) closeSuggestions();
+  if (!event.target.closest("#account")) accountMenu.open = false;
 });
 
 // ---------- start ----------
