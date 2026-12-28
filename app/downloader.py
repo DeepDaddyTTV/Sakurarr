@@ -16,7 +16,7 @@ from .canonical_identity import (
     comic_info,
     comic_volume_and_number,
 )
-from .store import Store
+from .store import Store, canonical_chapter_key
 
 
 class DownloadCancelled(Exception):
@@ -94,7 +94,11 @@ class MangaDownloader:
             status_for_new = "pending" if monitor_new and should_queue else "skipped"
 
             created = self.store.upsert_chapters(
-                series_id, chapters, status_for_new, monitor_new=monitor_new
+                series_id,
+                chapters,
+                status_for_new,
+                monitor_new=monitor_new,
+                retry_failed=queue_found is not False,
             )
             if should_queue:
                 self.store.queue_newly_monitored(series_id)
@@ -140,6 +144,7 @@ class MangaDownloader:
         """Download a series' queue, taking turns with other series after each chapter."""
         generation = self._library_generation
         attempted: set[int] = set()
+        listing: list[dict[str, object]] | None = None
         while True:
             async with self._download_lock:
                 if series_id in self._cancelled_series or generation != self._library_generation:
@@ -157,7 +162,54 @@ class MangaDownloader:
                 if chapter is None:
                     return
                 attempted.add(int(chapter["id"]))
-                await self._download_chapter(series, chapter)
+                note = ""
+                if is_from_former_source(series, chapter):
+                    if listing is None:
+                        listing = await self._list_current_chapters(series)
+                    if generation != self._library_generation:
+                        return
+                    chapter, note = self._with_current_address(series, chapter, listing)
+                    if chapter is None:
+                        continue
+                await self._download_chapter(series, chapter, note)
+
+    async def _list_current_chapters(self, series: dict[str, Any]) -> list[dict[str, object]]:
+        try:
+            _, chapters, _ = await self._discover_series_chapters(series)
+        except Exception as exc:  # noqa: BLE001 - the old address may still work
+            self.store.add_event(
+                int(series["id"]), None, "warning", f"Could not look up current chapter addresses: {exc}"
+            )
+            return []
+        return chapters
+
+    def _with_current_address(
+        self,
+        series: dict[str, Any],
+        chapter: dict[str, Any],
+        listing: list[dict[str, object]],
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Move a queued chapter to the address its series' sources list for it now.
+
+        Returns the chapter, or None if it was removed meanwhile, and a note for the
+        error message when only the old address is left to try.
+        """
+        chapter_id = int(chapter["id"])
+        number = canonical_chapter_key(chapter["chapter_key"])
+        found = next(
+            (item for item in listing if canonical_chapter_key(item["chapter_key"]) == number),
+            None,
+        )
+        current = self.store.get_chapter(chapter_id)
+        if current is None or current["status"] != "pending":
+            return None, ""
+        if found:
+            self.store.upsert_chapters(int(series["id"]), [found], "skipped")
+            return self.store.get_chapter(chapter_id), ""
+        old_site = urlparse(str(chapter["source_url"])).netloc
+        return current, (
+            f"This chapter was not found on the series' current sources, so its old address on {old_site} was tried."
+        )
 
     def library_replaced(self) -> None:
         """Stop running work from writing into a newly imported library."""
@@ -315,7 +367,12 @@ class MangaDownloader:
         )
         return selected_url, chapters, selected_index
 
-    async def _download_chapter(self, series: dict[str, Any], chapter: dict[str, Any]) -> None:
+    async def _download_chapter(
+        self,
+        series: dict[str, Any],
+        chapter: dict[str, Any],
+        error_note: str = "",
+    ) -> None:
         series_id = int(series["id"])
         chapter_id = int(chapter["id"])
         generation = self._library_generation
@@ -413,7 +470,7 @@ class MangaDownloader:
             )
         except Exception as exc:  # noqa: BLE001 - one bad chapter must not stall the queue
             if generation == self._library_generation:
-                message = str(exc) or type(exc).__name__
+                message = " ".join(filter(None, (error_note, str(exc) or type(exc).__name__)))
                 # A failed replacement leaves the earlier file in place.
                 has_file = bool(chapter.get("cbz_path") and chapter.get("downloaded_at"))
                 if not (has_file and self.store.remove_from_queue(chapter_id)):
@@ -464,6 +521,17 @@ class MangaDownloader:
         if owners:
             return False
         return not path.exists() or not holds_another_chapter(path, series, chapter)
+
+
+def is_from_former_source(series: dict[str, Any], chapter: dict[str, Any]) -> bool:
+    """Tell whether a chapter's address is on a site its series no longer uses."""
+    sources = [series.get("source_url"), *series.get("backup_source_urls", [])]
+    sites = {site_host(url) for url in sources if url}
+    return bool(sites) and site_host(chapter["source_url"]) not in sites
+
+
+def site_host(url: object) -> str:
+    return (urlparse(str(url)).hostname or "").removeprefix("www.")
 
 
 def holds_another_chapter(path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:

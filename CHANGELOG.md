@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.10.3
+
+### Fixed
+
+- Changing a series' source or backup sources now reads the chapter list again right away. Chapters kept the old site's address until the next scan, so a failed one kept failing there. If the series is monitored, its failed chapters download from the new source. If it is not, nothing downloads on its own.
+- Downloading a chapter whose address is on a site the series no longer uses first looks for it on the current sources. If they do not have it, the error says so.
+- The arrows on dropdowns are no longer pressed against the right edge.
+
 ## 2.10.2
 
 ### Changed

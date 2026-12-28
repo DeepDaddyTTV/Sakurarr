@@ -548,7 +548,10 @@ class Store:
         status_for_new: str,
         *,
         monitor_new: bool | None = None,
+        retry_failed: bool = True,
     ) -> list[dict[str, Any]]:
+        """Save scanned chapters. A failed one that has a new address is queued again
+        unless ``retry_failed`` is off."""
         monitored = status_for_new != "skipped" if monitor_new is None else monitor_new
         created: list[dict[str, Any]] = []
         now = utc_now()
@@ -573,7 +576,8 @@ class Store:
                     if url_owner and url_owner["id"] != existing["id"]:
                         continue
                     recovered = (
-                        existing["status"] == "failed"
+                        retry_failed
+                        and existing["status"] == "failed"
                         and source_url != existing["source_url"]
                     )
                     values = {

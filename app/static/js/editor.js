@@ -261,7 +261,8 @@ on("submit", {
     if (values.monitor.value !== values.monitor.dataset.was) payload.monitor = values.monitor.value;
     await busy(event.submitter, () => send("PUT", `/api/series/${series.id}`, payload));
     form.closest("dialog").close();
-    notify("Saved.", "success");
+    const sourcesChanged = source && (source !== series.source_url || payload.backup_source_urls.join() !== series.backup_source_urls.join());
+    notify(sourcesChanged ? "Saved. Reading the chapter list again." : "Saved.", "success");
     await refresh();
   },
 });
