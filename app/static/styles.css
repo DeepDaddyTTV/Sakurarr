@@ -30,6 +30,7 @@
   --amber: oklch(72% 0.13 70);
   --purple: oklch(60% 0.19 305);
   --why: oklch(74% 0.12 25);
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a5a9b0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 [data-theme="light"] {
@@ -50,6 +51,7 @@
   --search: oklch(30% 0.08 358 / 0.45);
   --pri: oklch(50% 0.16 358);
   --why: oklch(48% 0.17 25);
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555a61' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 /* ---------- basics ---------- */
@@ -72,6 +74,8 @@ a:hover { text-decoration: underline; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; }
 button:disabled { cursor: default; opacity: 0.45; }
+/* The browser's own arrow ignores padding and sits against the edge. */
+select { appearance: none; background: var(--arrow) no-repeat right 12px center / 16px; text-overflow: ellipsis; }
 select option { background: var(--card); color: var(--ink); }
 :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 svg { flex: none; display: block; }
@@ -196,7 +200,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .tb button:not(:disabled):hover, .tb a.b:hover { background: var(--card); text-decoration: none; }
 .tb button.on { background: var(--card); color: var(--acc); }
 .tb i { width: 1px; height: 22px; background: var(--line); margin: 0 8px; }
-.tb select { background: var(--warm); border: 0; font-weight: 500; font-size: 13px; height: 34px; max-width: 150px; cursor: pointer; }
+.tb select { background: var(--warm) var(--arrow) no-repeat right 4px center / 14px; padding: 0 22px 0 4px; border: 0; font-weight: 500; font-size: 13px; height: 34px; max-width: 150px; cursor: pointer; }
 .tb.foot { top: auto; bottom: 0; border-top: 1px solid var(--line); border-bottom: 0; gap: 8px; }
 .tb.foot strong { font-size: 13px; white-space: nowrap; }
 .bd { padding: 28px 32px 48px; min-width: 0; }
@@ -271,6 +275,8 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .f > span:first-child, .f > label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; color: var(--soft); }
 .f small { display: block; margin-top: 5px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
 .f input, .f select, .f textarea { width: 100%; min-height: 40px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); padding: 8px 12px; }
+/* As far from the edge as the text is on the left. */
+.f select { padding-right: 36px; background: var(--bg) var(--arrow) no-repeat right 12px center / 16px; }
 .f textarea { display: block; resize: vertical; }
 .f input[readonly] { color: var(--mute); }
 .f ::placeholder { color: var(--mute); }
@@ -414,7 +420,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .tb { padding: 6px 8px; gap: 0; justify-content: space-around; overflow-x: auto; }
   .tb i, .tb .sp { display: none; }
   .tb button, .tb a.b, .tb label { flex-direction: column; height: 48px; min-width: 52px; padding: 5px 8px; gap: 4px; font-size: 12px; line-height: 1.2; border-radius: 12px; justify-content: center; }
-  .tb select { height: 18px; font-size: 12px; max-width: 96px; padding: 0; }
+  .tb select { height: 18px; font-size: 12px; max-width: 96px; padding: 0 16px 0 0; background-position: right center; background-size: 12px; }
   .tb.foot { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
   .tb.foot strong { font-size: 12px; }
   .pg { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 12px; }
@@ -470,7 +476,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .pop .menu > :is(a, button):not(:disabled):hover, .pop .menu form button:hover { background: var(--on); text-decoration: none; }
 .pop .menu .on svg { color: var(--acc); }
 .pop .menu .f { display: block; height: auto; margin: 6px 6px 12px; padding: 0; white-space: normal; }
-.pop .menu .f select { max-width: none; min-height: 44px; font-size: 16px; font-weight: 400; background: var(--bg); border: 1px solid var(--line2); padding: 8px 12px; }
+.pop .menu .f select { max-width: none; min-height: 44px; font-size: 16px; font-weight: 400; background: var(--bg) var(--arrow) no-repeat right 12px center / 16px; border: 1px solid var(--line2); padding: 8px 36px 8px 12px; }
 .pop .menu hr { margin: 6px 4px; }
 
 /* ---------- controls on the right: iPhone Duo closed, or open and held sideways ---------- */
