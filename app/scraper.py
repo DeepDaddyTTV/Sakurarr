@@ -1160,6 +1160,8 @@ async def extract_series_page_artwork(source_url: str) -> list[str]:
     # Only supported sites: this address comes straight from the request.
     if detect_provider(source_url) in {None, "tcb"}:
         return []
+    if detect_provider(source_url) == "atsumaru":
+        return await atsumaru_posters(source_url)
 
     html = await fetch_html(source_url)
     soup = BeautifulSoup(html, "lxml")
@@ -1729,6 +1731,19 @@ async def atsumaru_source_data(source_url: str) -> tuple[str, dict[str, object],
     if not isinstance(manga, dict) or not isinstance(info.get("chapters"), list):
         raise ValueError("Atsumaru did not return a manga page or chapter list.")
     return manga_id, manga, info
+
+
+async def atsumaru_posters(source_url: str) -> list[str]:
+    """Read the poster from the site's data. The page's share image is a wide card with text on it."""
+    encoded_id = quote(atsumaru_manga_id(source_url), safe="")
+    payload = await fetch_json(f"{ATSUMARU_BASE}/api/manga/page?id={encoded_id}")
+    manga = payload.get("mangaPage")
+    poster = manga.get("poster") if isinstance(manga, dict) else None
+    if not isinstance(poster, dict):
+        return []
+    # The original can be several megabytes, so the site's own poster-shaped copy comes first.
+    path = preferred_artwork_url(poster.get("largeImage"), poster.get("image"))
+    return [urljoin(f"{ATSUMARU_CDN_BASE}/static/", path)] if path else []
 
 
 async def atsumaru_source_options(source_url: str) -> list[dict[str, str]]:
