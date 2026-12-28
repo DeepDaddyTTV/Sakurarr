@@ -16,7 +16,7 @@ The series page shows **The last check failed** and the reason. The site may be 
 1. Open **Wanted** and read the reason.
 2. Press the arrow beside the chapter to try again.
 
-Failed chapters are not tried again by themselves. If the reason says that the site sent something other than an image, wait a while first.
+Failed chapters are not tried again by themselves, unless a check finds them at a new address. If the site is gone, press **Edit** on the series and change its **Source**. Sakurarr then reads the new source, and a monitored series downloads its failed chapters from there. If the reason says that the site sent something other than an image, wait a while first.
 
 ## New chapters do not download
 

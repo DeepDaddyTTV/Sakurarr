@@ -41,6 +41,7 @@ Chapters are in groups of 50 that open and close. The status of each one is **CB
 
 {% include shot.html name="edit" alt="The Edit dialog of a series, with its sources, metadata match and naming format." %}
 
+- **Source:** the site checked first. When you change it or the backup sources, Sakurarr reads the chapter list again right away. Files you already have stay as they are.
 - **Backup sources:** other supported pages, one on each line. They fill in missing chapters, and take over if the main source fails.
 - **Metadata match:** the right entry on AniList, MangaUpdates or Atsumaru. It sets the cover, the type, and Ongoing or Ended. It does not change where chapters come from.
 - **Poster:** pick a different cover.
