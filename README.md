@@ -12,9 +12,9 @@ Use this compose file as a starting point:
 
 ```yaml
 services:
-  tcbscanner:
+  sakurarr:
     image: ghcr.io/deepdaddyttv/sakurarr:dev
-    container_name: tcb_scanner
+    container_name: sakurarr
     restart: unless-stopped
     user: "0:0"
     ports:
@@ -31,8 +31,8 @@ services:
 Clone and start the container:
 
 ```powershell
-git clone https://github.com/DeepDaddyTTV/TCBScanner.git
-cd TCBScanner
+git clone https://github.com/DeepDaddyTTV/Sakurarr.git
+cd Sakurarr
 docker compose pull
 docker compose up -d
 ```
@@ -42,7 +42,7 @@ Update an existing install:
 ```powershell
 git pull
 docker compose pull
-docker compose up -d
+docker compose up -d --remove-orphans
 ```
 
 Open [http://localhost:18080](http://localhost:18080).

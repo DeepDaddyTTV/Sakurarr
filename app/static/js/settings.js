@@ -101,7 +101,7 @@ export const systemPage = {
         <tr><th scope="row">Library folders</th><td>${esc(system.library_roots.join(", "))}</td></tr>
         <tr><th scope="row">Data folder</th><td>${esc(system.data_dir)}</td></tr>
         <tr><th scope="row">Sign-in</th><td>${system.login_enabled ? "On" : "Off. Set AUTH_USERNAME and AUTH_PASSWORD in Docker to turn it on."}</td></tr>
-        <tr><th scope="row">Source code</th><td><a href="https://github.com/DeepDaddyTTV/TCBScanner" target="_blank" rel="noreferrer">DeepDaddyTTV/TCBScanner</a></td></tr></tbody></table>`)}
+        <tr><th scope="row">Source code</th><td><a href="https://github.com/DeepDaddyTTV/Sakurarr" target="_blank" rel="noreferrer">DeepDaddyTTV/Sakurarr</a></td></tr></tbody></table>`)}
     </div>`;
   },
 };

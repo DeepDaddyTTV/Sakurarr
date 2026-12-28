@@ -1,7 +1,7 @@
 services:
-  tcbscanner:
+  sakurarr:
     image: ghcr.io/deepdaddyttv/sakurarr:dev
-    container_name: tcb_scanner
+    container_name: sakurarr
     restart: unless-stopped
     user: "0:0"
     ports:
