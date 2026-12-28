@@ -3,6 +3,8 @@ description: Manga in bloom. Watches manga and manhwa sites and saves new chapte
 url: https://deepdaddyttv.github.io
 baseurl: /Sakurarr
 repo: https://github.com/DeepDaddyTTV/Sakurarr
+coffee: https://buymeacoffee.com/DeepDaddyTTV
+coffee_badge: https://img.shields.io/badge/Buy%20me%20a%20coffee-7f2f4f?style=for-the-badge&logo=buymeacoffee&logoColor=white
 app_version: 2.11.1
 markdown: kramdown
 kramdown:

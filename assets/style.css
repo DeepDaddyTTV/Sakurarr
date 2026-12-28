@@ -92,6 +92,10 @@ svg { flex: none; display: block; }
 .nav a:hover { background: var(--card); text-decoration: none; }
 .nav a.on { background: var(--on); font-weight: 600; }
 .nav a.on svg { color: var(--acc); }
+.coffee, .nav .coffee { display: inline-block; padding: 0; }
+.nav .coffee { margin: 10px 20px 4px; }
+.nav .coffee:hover { background: none; }
+.coffee img { display: block; height: 28px; width: auto; }
 .nav hr { border: 0; height: 1px; background: var(--line); margin: 12px 16px; }
 .ver { margin: 12px 20px 0; font-size: 12px; color: var(--mute); }
 
