@@ -508,6 +508,7 @@ def fetch_anilist_search_with_requests(query: str, limit: int) -> dict[str, obje
                         medium
                       }
                       bannerImage
+                      description(asHtml: false)
                     }
                   }
                 }
@@ -527,6 +528,39 @@ def fetch_anilist_search_with_requests(query: str, limit: int) -> dict[str, obje
     )
     response.raise_for_status()
     return response.json()
+
+
+def fetch_anilist_entries_with_requests(ids: list[int]) -> list[dict[str, object]]:
+    """Read the publication details of up to 50 known entries in one request."""
+    import requests
+
+    response = requests.post(
+        ANILIST_GRAPHQL_URL,
+        json={
+            "query": """
+                query ($ids: [Int]) {
+                  Page(perPage: 50) {
+                    media(id_in: $ids, type: MANGA) {
+                      id
+                      status
+                      format
+                      countryOfOrigin
+                    }
+                  }
+                }
+            """,
+            "variables": {"ids": ids[:50]},
+        },
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": HEADERS["User-Agent"],
+        },
+        timeout=30,
+        allow_redirects=True,
+    )
+    response.raise_for_status()
+    return response.json()["data"]["Page"]["media"]
 
 
 def fetch_mangaupdates_search_with_requests(query: str, limit: int) -> dict[str, object]:
@@ -728,6 +762,11 @@ def anilist_cover_url(item: dict[str, object]) -> str:
     )
 
 
+def plain_text(value: object) -> str:
+    """Drop the tags AniList puts in its descriptions."""
+    return " ".join(BeautifulSoup(str(value or ""), "lxml").get_text(" ").split())
+
+
 def anilist_catalog_match(item: dict[str, object]) -> dict[str, object]:
     title_block = item.get("title") if isinstance(item.get("title"), dict) else {}
     preferred_title = preferred_artwork_url(
@@ -752,6 +791,7 @@ def anilist_catalog_match(item: dict[str, object]) -> dict[str, object]:
         "volume_count": item.get("volumes") if isinstance(item.get("volumes"), int) else None,
         "cover_image_url": anilist_cover_url(item),
         "titles": anilist_title_variants(item),
+        "description": plain_text(item.get("description")),
     }
 
 

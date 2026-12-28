@@ -87,7 +87,7 @@ def test_reading_list_import_is_paused_and_backup_round_trips(tmp_path: Path, mo
 
     restored = Store(tmp_path / "restored.db")
     snapshot = database.export_library_snapshot()
-    assert snapshot["schema_version"] == 7
+    assert snapshot["schema_version"] == 8
     restored.import_library_snapshot(snapshot)
     assert restored.get_series(series["id"])["reading_list_data"] == series["reading_list_data"]
     duplicate = asyncio.run(main.import_reading_list(payload))

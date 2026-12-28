@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 def utc_now() -> str:
@@ -17,9 +18,30 @@ def utc_now() -> str:
 
 DEFAULT_NAMING_FORMAT = "{ChapterFullTitle}"
 LEGACY_DEFAULT_NAMING_FORMAT = "{ChapterTitle}"
-SNAPSHOT_SCHEMA_VERSION = 7
+SNAPSHOT_SCHEMA_VERSION = 8
 MAX_STORED_EVENTS = 10_000
 EVENT_PRUNE_INTERVAL = 250
+REMOVED_FROM_QUEUE = "Removed from the queue."
+SERIES_COUNTS = """
+    COUNT(c.id) AS chapter_count,
+    SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
+    SUM(CASE WHEN c.status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count,
+    SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
+    SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+    SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count,
+    SUM(CASE WHEN c.status = 'downloaded' OR c.monitored = 1 THEN 1 ELSE 0 END) AS wanted_count,
+    SUM(CASE WHEN c.status IN ('failed', 'skipped') AND c.monitored = 1 THEN 1 ELSE 0 END) AS missing_count,
+    SUM(COALESCE(c.file_size, 0)) AS size_bytes,
+    MAX(c.downloaded_at) AS last_downloaded_at
+"""
+# Which messages each history filter leaves out or keeps.
+EVENT_FILTERS = {
+    "main": "e.message NOT LIKE 'No new chapters%' AND e.message NOT LIKE 'Downloading %'"
+    " AND e.message NOT LIKE 'Added % chapter(s) available only from backup%'",
+    "downloads": "e.message LIKE 'Packaged %'",
+    "errors": "e.level IN ('error', 'warning')",
+    "all": "1 = 1",
+}
 
 
 def normalize_backup_source_urls(value: Any) -> list[str]:
@@ -113,7 +135,24 @@ class Store:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        self._back_up_before_upgrade()
         self.init_db()
+
+    def _back_up_before_upgrade(self) -> None:
+        """Copy a database from before 2.8 once, so the earlier version can be restored."""
+        columns = {str(row["name"]) for row in self._conn.execute("PRAGMA table_info(chapters)")}
+        target = self.db_path.parent / "backups" / "app-before-2.8.0.db"
+        if not columns or "monitored" in columns or target.exists():
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        unfinished = target.with_suffix(".tmp")
+        unfinished.unlink(missing_ok=True)
+        copy = sqlite3.connect(unfinished)
+        try:
+            self._conn.backup(copy)
+        finally:
+            copy.close()
+        unfinished.replace(target)
 
     def init_db(self) -> None:
         with self._lock, self._conn:
@@ -182,7 +221,21 @@ class Store:
             self._ensure_column("series", "preferred_translator", "TEXT NOT NULL DEFAULT 'auto'")
             self._ensure_column("series", "local_only", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("series", "reading_list_data", "TEXT")
+            self._ensure_column("series", "publication_status", "TEXT")
+            self._ensure_column("series", "comic_type", "TEXT")
+            self._ensure_column("series", "metadata_checked_at", "TEXT")
             self._ensure_column("chapters", "file_size", "INTEGER")
+            if self._ensure_column("chapters", "monitored", "INTEGER"):
+                self._clear_errors_of_replaced_sources()
+            # Chapters saved before single-chapter monitoring: the ones that were
+            # never chosen for download stay unmonitored.
+            self._conn.execute(
+                """
+                UPDATE chapters
+                SET monitored = CASE WHEN status = 'skipped' THEN 0 ELSE 1 END
+                WHERE monitored IS NULL
+                """
+            )
             for name, target in (
                 ("idx_chapters_series_key", "chapters(series_id, chapter_key)"),
                 ("idx_chapters_status", "chapters(status)"),
@@ -237,10 +290,23 @@ class Store:
             (MAX_STORED_EVENTS,),
         )
 
-    def _ensure_column(self, table: str, column: str, column_type: str) -> None:
+    def _clear_errors_of_replaced_sources(self) -> None:
+        """Earlier versions kept an error after its source was changed for another one."""
+        rows = self._conn.execute(
+            "SELECT id, source_url, last_error FROM series WHERE last_error LIKE 'All configured sources failed.%'"
+        ).fetchall()
+        for row in rows:
+            host = urlparse(str(row["source_url"])).netloc
+            if host and host not in str(row["last_error"]):
+                self._conn.execute("UPDATE series SET last_error = NULL WHERE id = ?", (row["id"],))
+
+    def _ensure_column(self, table: str, column: str, column_type: str) -> bool:
+        """Add a column an older database lacks, and say whether it was missing."""
         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
         if column not in {str(row["name"]) for row in rows}:
             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+            return True
+        return False
 
     def create_series(self, payload: dict[str, Any]) -> dict[str, Any]:
         now = utc_now()
@@ -289,6 +355,8 @@ class Store:
                 """
                 UPDATE series
                 SET title = ?,
+                    -- An error from the previous source says nothing about the new one.
+                    last_error = CASE WHEN source_url = ? THEN last_error END,
                     source_url = ?,
                     folder = ?,
                     check_interval_minutes = ?,
@@ -310,6 +378,7 @@ class Store:
                 """,
                 (
                     payload["title"],
+                    payload["source_url"],
                     payload["source_url"],
                     payload["folder"],
                     int(payload["check_interval_minutes"]),
@@ -336,15 +405,10 @@ class Store:
     def list_series(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT
                     s.*,
-                    COUNT(c.id) AS chapter_count,
-                    SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
-                    SUM(CASE WHEN c.status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count,
-                    SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
-                    SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
-                    SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count
+                    {SERIES_COUNTS}
                 FROM series s
                 LEFT JOIN chapters c ON c.series_id = s.id
                 GROUP BY s.id
@@ -356,15 +420,10 @@ class Store:
     def get_series(self, series_id: int) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
-                """
+                f"""
                 SELECT
                     s.*,
-                    COUNT(c.id) AS chapter_count,
-                    SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
-                    SUM(CASE WHEN c.status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count,
-                    SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
-                    SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
-                    SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count
+                    {SERIES_COUNTS}
                 FROM series s
                 LEFT JOIN chapters c ON c.series_id = s.id
                 WHERE s.id = ?
@@ -373,41 +432,6 @@ class Store:
                 (series_id,),
             ).fetchone()
         return self._with_revision(self._row_to_dict(row)) if row else None
-
-    def search_series(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
-        cleaned = " ".join(str(query or "").strip().split())
-        if len(cleaned) < 2:
-            return []
-
-        like = f"%{cleaned.lower()}%"
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT
-                    s.*,
-                    COUNT(c.id) AS chapter_count,
-                    SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
-                    SUM(CASE WHEN c.status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count,
-                    SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
-                    SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
-                    SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count
-                FROM series s
-                LEFT JOIN chapters c ON c.series_id = s.id
-                WHERE lower(s.title) LIKE ?
-                   OR lower(s.source_url) LIKE ?
-                   OR lower(s.backup_source_urls) LIKE ?
-                GROUP BY s.id
-                ORDER BY s.created_at DESC
-                LIMIT ?
-                """,
-                (like, like, like, max(1, limit * 4)),
-            ).fetchall()
-
-        ranked = sorted(
-            (self._row_to_dict(row) for row in rows),
-            key=lambda item: (-series_search_score(cleaned, item), str(item.get("title") or "")),
-        )
-        return ranked[: max(1, limit)]
 
     def update_series_source(self, series_id: int, source_url: str) -> None:
         with self._lock, self._conn:
@@ -522,7 +546,10 @@ class Store:
         series_id: int,
         chapters: list[dict[str, Any]],
         status_for_new: str,
+        *,
+        monitor_new: bool | None = None,
     ) -> list[dict[str, Any]]:
+        monitored = status_for_new != "skipped" if monitor_new is None else monitor_new
         created: list[dict[str, Any]] = []
         now = utc_now()
         incoming_keys = {
@@ -575,9 +602,9 @@ class Store:
                     """
                     INSERT OR IGNORE INTO chapters (
                         series_id, source_url, chapter_key, sort_key, display_title,
-                        status, discovered_at
+                        status, discovered_at, monitored
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         series_id,
@@ -587,6 +614,7 @@ class Store:
                         chapter["title"],
                         status_for_new,
                         now,
+                        1 if monitored else 0,
                     ),
                 )
                 if cur.rowcount:
@@ -780,13 +808,15 @@ class Store:
         if row:
             self._touch_chapters(int(row["series_id"]))
 
-    def mark_chapter_pending(self, chapter_id: int) -> dict[str, Any] | None:
+    def mark_chapter_pending(self, chapter_id: int, *, replace_file: bool = False) -> dict[str, Any] | None:
+        """Queue one chapter. ``replace_file`` also accepts one that already has a file."""
+        statuses = "'failed', 'skipped', 'downloaded'" if replace_file else "'failed', 'skipped'"
         with self._lock, self._conn:
             self._conn.execute(
-                """
+                f"""
                 UPDATE chapters
-                SET status = 'pending', error = NULL
-                WHERE id = ? AND status IN ('failed', 'skipped')
+                SET status = 'pending', error = NULL, monitored = 1
+                WHERE id = ? AND status IN ({statuses})
                 """,
                 (chapter_id,),
             )
@@ -794,17 +824,155 @@ class Store:
         return self.get_chapter(chapter_id)
 
     def mark_missing_pending(self, series_id: int) -> int:
+        """Queue every monitored chapter that has no file."""
         with self._lock, self._conn:
             cur = self._conn.execute(
                 """
                 UPDATE chapters
                 SET status = 'pending', error = NULL
-                WHERE series_id = ? AND status IN ('failed', 'skipped')
+                WHERE series_id = ? AND monitored = 1 AND status IN ('failed', 'skipped')
                 """,
                 (series_id,),
             )
             self._touch_chapters(series_id)
             return int(cur.rowcount)
+
+    def queue_newly_monitored(self, series_id: int) -> int:
+        """Queue monitored chapters that were never tried, leaving failures and removals alone."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE chapters
+                SET status = 'pending'
+                WHERE series_id = ? AND monitored = 1 AND status = 'skipped' AND error IS NULL
+                """,
+                (series_id,),
+            )
+            if cur.rowcount:
+                self._touch_chapters(series_id)
+            return int(cur.rowcount)
+
+    def set_chapters_monitored(self, chapter_ids: list[int], monitored: bool) -> int:
+        """Change monitoring only: files stay, and a new choice clears an old queue removal."""
+        clean_ids = sorted({int(chapter_id) for chapter_id in chapter_ids if int(chapter_id) > 0})
+        changed = 0
+        with self._lock, self._conn:
+            for chapter_id in clean_ids:
+                cur = self._conn.execute(
+                    """
+                    UPDATE chapters
+                    SET monitored = ?, error = CASE WHEN error = ? THEN NULL ELSE error END
+                    WHERE id = ? AND monitored != ?
+                    """,
+                    (1 if monitored else 0, REMOVED_FROM_QUEUE, chapter_id, 1 if monitored else 0),
+                )
+                if cur.rowcount:
+                    changed += 1
+                    self._touch_chapter(chapter_id)
+        return changed
+
+    def apply_monitor_choice(self, series_id: int, choice: str) -> None:
+        """Apply "all", "new" or "none" from the Monitor menu to the chapters already listed."""
+        with self._lock, self._conn:
+            if choice == "all":
+                self._conn.execute(
+                    """
+                    UPDATE chapters
+                    SET monitored = 1, error = CASE WHEN error = ? THEN NULL ELSE error END
+                    WHERE series_id = ?
+                    """,
+                    (REMOVED_FROM_QUEUE, series_id),
+                )
+            elif choice == "new":
+                self._conn.execute(
+                    """
+                    UPDATE chapters SET monitored = 0
+                    WHERE series_id = ? AND status IN ('failed', 'skipped')
+                    """,
+                    (series_id,),
+                )
+            self._touch_chapters(series_id)
+
+    def remove_from_queue(self, chapter_id: int) -> bool:
+        """Take a waiting chapter out of the queue. One that already has a file keeps it."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE chapters
+                SET status = CASE WHEN cbz_path != '' AND downloaded_at IS NOT NULL THEN 'downloaded' ELSE 'skipped' END,
+                    error = CASE WHEN cbz_path != '' AND downloaded_at IS NOT NULL THEN NULL ELSE ? END
+                WHERE id = ? AND status IN ('pending', 'downloading')
+                """,
+                (REMOVED_FROM_QUEUE, chapter_id),
+            )
+            self._touch_chapter(chapter_id)
+            return bool(cur.rowcount)
+
+    def list_wanted(self) -> list[dict[str, Any]]:
+        """Every monitored chapter without a file, across the library."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT c.*, s.title AS series_title, s.enabled AS series_enabled,
+                       s.source_url AS series_source_url, s.local_only AS local_only
+                FROM chapters c
+                JOIN series s ON s.id = c.series_id
+                WHERE c.monitored = 1 AND c.status IN ('failed', 'skipped')
+                ORDER BY s.title COLLATE NOCASE, c.sort_key DESC, c.id
+                """
+            ).fetchall()
+        return [self._row_to_dict(row) for row in rows]
+
+    def missing_file_counts(self) -> dict[int, int]:
+        """Downloaded chapters whose file could not be measured, by series."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT series_id, COUNT(*) FROM chapters
+                WHERE status = 'downloaded' AND file_size IS NULL
+                GROUP BY series_id
+                """
+            ).fetchall()
+        return {int(row[0]): int(row[1]) for row in rows}
+
+    def library_counts(self) -> dict[str, int]:
+        """Numbers for the menu badges."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(monitored = 1 AND status IN ('failed', 'skipped')), 0) AS wanted,
+                    COALESCE(SUM(status IN ('pending', 'downloading')), 0) AS queue
+                FROM chapters
+                """
+            ).fetchone()
+        return {"wanted": int(row["wanted"]), "queue": int(row["queue"])}
+
+    def set_publication_info(self, series_id: int, status: str, comic_type: str) -> None:
+        """Save catalog details, keeping the last known ones when a lookup has none."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE series
+                SET publication_status = COALESCE(NULLIF(?, ''), publication_status),
+                    comic_type = COALESCE(NULLIF(?, ''), comic_type),
+                    metadata_checked_at = ?
+                WHERE id = ?
+                """,
+                (status, comic_type, utc_now(), series_id),
+            )
+
+    def clear_publication_info(self, series_id: int) -> None:
+        """Forget catalog details after the series is matched to another entry."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE series
+                SET publication_status = NULL, comic_type = NULL, metadata_checked_at = NULL
+                WHERE id = ?
+                """,
+                (series_id,),
+            )
 
     def mark_failed_pending(self, series_id: int) -> int:
         with self._lock, self._conn:
@@ -828,7 +996,7 @@ class Store:
             cur = self._conn.execute(
                 f"""
                 UPDATE chapters
-                SET status = 'pending', error = NULL
+                SET status = 'pending', error = NULL, monitored = 1
                 WHERE series_id = ?
                   AND id IN ({placeholders})
                   AND status IN ('failed', 'skipped')
@@ -957,9 +1125,10 @@ class Store:
                         last_checked_at, last_error, naming_format, poster_image_url,
                         backup_source_urls, metadata_provider, metadata_provider_override,
                         metadata_id, metadata_title, metadata_url, metadata_chapter_count,
-                        preferred_translator, local_only, reading_list_data
+                        preferred_translator, local_only, reading_list_data,
+                        publication_status, comic_type
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -986,6 +1155,8 @@ class Store:
                             row.get("preferred_translator") or "auto",
                             1 if row.get("local_only", False) else 0,
                             json.dumps(row.get("reading_list_data"), separators=(",", ":")) if row.get("reading_list_data") else None,
+                            row.get("publication_status"),
+                            row.get("comic_type"),
                         )
                         for row in snapshot["series"]
                     ],
@@ -996,9 +1167,10 @@ class Store:
                     """
                     INSERT INTO chapters (
                         id, series_id, source_url, chapter_key, sort_key, display_title,
-                        status, cbz_path, page_count, discovered_at, downloaded_at, error
+                        status, cbz_path, page_count, discovered_at, downloaded_at, error,
+                        monitored
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1014,6 +1186,7 @@ class Store:
                             row["discovered_at"],
                             row["downloaded_at"],
                             row["error"],
+                            1 if row["monitored"] else 0,
                         )
                         for row in snapshot["chapters"]
                     ],
@@ -1063,25 +1236,34 @@ class Store:
             "settings": len(snapshot["settings"]),
         }
 
-    def list_events(self, limit: int = 100, series_id: int | None = None) -> list[dict[str, Any]]:
-        query = """
-                SELECT e.*, s.title AS series_title, c.display_title AS chapter_title
-                FROM events e
-                LEFT JOIN series s ON s.id = e.series_id
-                LEFT JOIN chapters c ON c.id = e.chapter_id
-            """
-        params: tuple[Any, ...]
+    def list_events(
+        self,
+        limit: int = 100,
+        series_id: int | None = None,
+        *,
+        kind: str = "all",
+        before_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        conditions = [EVENT_FILTERS[kind]]
+        params: list[Any] = []
         if series_id is not None:
-            query += " WHERE e.series_id = ?"
-            params = (series_id, limit)
-        else:
-            params = (limit,)
-        query += """
-                ORDER BY e.id DESC
-                LIMIT ?
-            """
+            conditions.append("e.series_id = ?")
+            params.append(series_id)
+        if before_id is not None:
+            conditions.append("e.id < ?")
+            params.append(before_id)
+        query = f"""
+            SELECT e.*, s.title AS series_title, c.display_title AS chapter_title,
+                   c.chapter_key AS chapter_key
+            FROM events e
+            LEFT JOIN series s ON s.id = e.series_id
+            LEFT JOIN chapters c ON c.id = e.chapter_id
+            WHERE {" AND ".join(conditions)}
+            ORDER BY e.id DESC
+            LIMIT ?
+        """
         with self._lock:
-            rows = self._conn.execute(query, params).fetchall()
+            rows = self._conn.execute(query, (*params, limit)).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
     def _normalize_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1208,6 +1390,8 @@ class Store:
                     ) or "auto",
                     "local_only": local_only,
                     "reading_list_data": row.get("reading_list_data") if isinstance(row.get("reading_list_data"), dict) else None,
+                    "publication_status": self._optional_compact_text(row.get("publication_status")),
+                    "comic_type": self._optional_compact_text(row.get("comic_type")),
                 }
             )
         return normalized
@@ -1258,6 +1442,10 @@ class Store:
                     ),
                     "downloaded_at": self._optional_text(row.get("downloaded_at")),
                     "error": self._optional_text(row.get("error")),
+                    # Exports from before 2.8 have no choice saved for single chapters.
+                    "monitored": status != "skipped"
+                    if row.get("monitored") is None
+                    else self._coerce_bool(row["monitored"], "Chapter monitored"),
                 }
             )
         return normalized
@@ -1375,6 +1563,8 @@ class Store:
             "backfill_existing",
             "initialized",
             "local_only",
+            "monitored",
+            "series_enabled",
         ):
             if key in data:
                 data[key] = bool(data[key])
@@ -1385,6 +1575,9 @@ class Store:
             "pending_count",
             "failed_count",
             "skipped_count",
+            "wanted_count",
+            "missing_count",
+            "size_bytes",
         ):
             if key in data and data[key] is None:
                 data[key] = 0
@@ -1393,35 +1586,3 @@ class Store:
                 data["backup_source_urls"]
             )
         return data
-
-
-def series_search_score(query: str, series: dict[str, Any]) -> int:
-    title = normalize_search_text(series.get("title"))
-    source_url = normalize_search_text(series.get("source_url"))
-    target = normalize_search_text(query)
-    if not title and not source_url:
-        return 0
-
-    score = 0
-    if title == target:
-        score += 220
-    if title.startswith(target):
-        score += 120
-    if target in title:
-        score += 90
-    if target in source_url:
-        score += 28
-
-    title_tokens = set(tokenize_search(title))
-    source_tokens = set(tokenize_search(source_url))
-    overlap = sum(1 for token in tokenize_search(target) if token in title_tokens or token in source_tokens)
-    score += overlap * 24
-    return score
-
-
-def normalize_search_text(value: Any) -> str:
-    return " ".join(str(value or "").strip().lower().split())
-
-
-def tokenize_search(value: Any) -> list[str]:
-    return [token for token in re.split(r"[^a-z0-9]+", normalize_search_text(value)) if token]

@@ -27,6 +27,10 @@ class ChapterRemoved(DownloadCancelled):
     pass
 
 
+class RemovedFromQueue(DownloadCancelled):
+    pass
+
+
 class MangaDownloader:
     def __init__(
         self,
@@ -45,6 +49,9 @@ class MangaDownloader:
         self.identities = identities or CanonicalIdentities()
         self._download_lock = asyncio.Lock()
         self._cancelled_series: set[int] = set()
+        self._removed_chapters: set[int] = set()
+        # Pages saved so far for the chapter being downloaded: id -> (done, total).
+        self.page_progress: dict[int, tuple[int, int]] = {}
         # Changes when a library import replaces every record, including reused ids.
         self._library_generation = 0
         for library_root in self.library_roots or [self.primary_library_dir]:
@@ -57,8 +64,13 @@ class MangaDownloader:
         *,
         force_download: bool = True,
         requeue_keys: set[str] | None = None,
+        queue_found: bool | None = None,
     ) -> None:
-        """Scan a series. ``requeue_keys`` are chapters to download again after a reset."""
+        """Scan a series and queue the monitored chapters it is missing.
+
+        ``requeue_keys`` are chapters to download again after a reset. ``queue_found``
+        decides whether chapters are queued; by default only a monitored series does.
+        """
         series = self.store.get_series(series_id)
         if not series:
             return
@@ -76,11 +88,16 @@ class MangaDownloader:
                 self.store.add_event(series_id, None, "info", "Resolved chapter URL to series page.")
 
             initial = not series["initialized"]
-            status_for_new = "pending"
-            if initial and not series["backfill_existing"]:
-                status_for_new = "skipped"
+            should_queue = bool(series["enabled"]) if queue_found is None else queue_found
+            # Older chapters stay unmonitored when only new ones were asked for.
+            monitor_new = not initial or bool(series["backfill_existing"])
+            status_for_new = "pending" if monitor_new and should_queue else "skipped"
 
-            created = self.store.upsert_chapters(series_id, chapters, status_for_new)
+            created = self.store.upsert_chapters(
+                series_id, chapters, status_for_new, monitor_new=monitor_new
+            )
+            if should_queue:
+                self.store.queue_newly_monitored(series_id)
             if requeue_keys:
                 requeued = [
                     item for item in created
@@ -155,12 +172,25 @@ class MangaDownloader:
     def request_cancel(self, series_id: int) -> None:
         self._cancelled_series.add(series_id)
 
+    def remove_chapter(self, chapter: dict[str, Any]) -> bool:
+        """Take a chapter out of the queue, stopping it first if it is downloading."""
+        chapter_id = int(chapter["id"])
+        if chapter["status"] == "downloading":
+            self._removed_chapters.add(chapter_id)
+            return True
+        return self.store.remove_from_queue(chapter_id)
+
+    def is_being_removed(self, chapter_id: int) -> bool:
+        return chapter_id in self._removed_chapters
+
     def clear_cancel(self, series_id: int) -> None:
         self._cancelled_series.discard(series_id)
 
     def _raise_if_stopped(self, series_id: int, chapter_id: int, generation: int) -> None:
         if generation != self._library_generation or self.store.get_chapter(chapter_id) is None:
             raise ChapterRemoved("The chapter was removed while it was downloading.")
+        if chapter_id in self._removed_chapters:
+            raise RemovedFromQueue("The chapter was removed from the queue.")
         self._raise_if_cancelled(series_id)
 
     def _raise_if_cancelled(self, series_id: int) -> None:
@@ -264,7 +294,7 @@ class MangaDownloader:
                 merged[key] = chapter
                 added += 1
 
-            if index > 0:
+            if index > 0 and (added or selected_index == index):
                 used_host = urlparse(source_url).netloc or source_url
                 if selected_index == index:
                     message = f"Using backup source {used_host} for this check."
@@ -313,6 +343,7 @@ class MangaDownloader:
                 raise ValueError("No chapter page images were found.")
 
             image_paths: list[Path] = []
+            self.page_progress[chapter_id] = (0, len(images))
             width = max(3, len(str(len(images))))
             async with scraper.page_client() as client:
                 for index, image in enumerate(images, start=1):
@@ -332,6 +363,7 @@ class MangaDownloader:
                     image_path = staging_dir / f"{index:0{width}d}.{extension}"
                     await asyncio.to_thread(image_path.write_bytes, content)
                     image_paths.append(image_path)
+                    self.page_progress[chapter_id] = (len(image_paths), len(images))
 
             destination = await asyncio.to_thread(
                 self._chapter_cbz_path,
@@ -366,6 +398,11 @@ class MangaDownloader:
             )
         except ChapterRemoved:
             pass
+        except RemovedFromQueue:
+            self.store.remove_from_queue(chapter_id)
+            self.store.add_event(
+                series_id, chapter_id, "info", f"Removed {chapter['display_title']} from the queue."
+            )
         except DownloadCancelled:
             self.store.set_chapter_status(chapter_id, "pending", error=None)
             self.store.add_event(
@@ -377,7 +414,10 @@ class MangaDownloader:
         except Exception as exc:  # noqa: BLE001 - one bad chapter must not stall the queue
             if generation == self._library_generation:
                 message = str(exc) or type(exc).__name__
-                self.store.set_chapter_status(chapter_id, "failed", error=message)
+                # A failed replacement leaves the earlier file in place.
+                has_file = bool(chapter.get("cbz_path") and chapter.get("downloaded_at"))
+                if not (has_file and self.store.remove_from_queue(chapter_id)):
+                    self.store.set_chapter_status(chapter_id, "failed", error=message)
                 self.store.add_event(
                     series_id,
                     chapter_id,
@@ -385,6 +425,8 @@ class MangaDownloader:
                     f"Download failed for {chapter['display_title']}: {message}",
                 )
         finally:
+            self._removed_chapters.discard(chapter_id)
+            self.page_progress.pop(chapter_id, None)
             await asyncio.to_thread(remove_leftovers, staging_dir, temp_destination)
 
     def _chapter_cbz_path(

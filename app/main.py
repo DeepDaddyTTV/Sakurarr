@@ -8,9 +8,10 @@ import os
 import re
 import zipfile
 from collections.abc import Coroutine
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from time import monotonic
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 from urllib.parse import urlparse
 
@@ -21,9 +22,9 @@ import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from .downloader import MangaDownloader, render_naming_template, resolve_library_folder
-from . import scraper
+from . import catalog, health, scraper
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
-from .store import DEFAULT_NAMING_FORMAT, Store, canonical_chapter_key
+from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -37,6 +38,8 @@ AUTH_PASSWORD = os.getenv("AUTH_PASSWORD", "")
 if bool(AUTH_USERNAME) != bool(AUTH_PASSWORD):
     raise RuntimeError("Set both AUTH_USERNAME and AUTH_PASSWORD, or neither.")
 IMPORT_BACKUPS_TO_KEEP = 10
+HEALTH_CACHE_SECONDS = 60
+PUBLICATION_INFO_DAYS = 7
 DEFAULT_METADATA_PROVIDER = "anilist"
 DEFAULT_SCAN_TIME = "20:00"
 SCAN_TIME_ZONE = ZoneInfo("America/New_York")
@@ -124,6 +127,9 @@ downloader = MangaDownloader(
 )
 monitor_task: asyncio.Task[None] | None = None
 background_tasks: set[asyncio.Task[None]] = set()
+scan_progress: dict[str, Any] | None = None
+folder_health: tuple[float, list[dict[str, Any]]] | None = None
+file_sizes_known = False
 
 
 def credentials_are_valid(header: str) -> bool:
@@ -146,7 +152,11 @@ async def require_login(request: Request, call_next):
             status_code=401,
             headers={"WWW-Authenticate": 'Basic realm="Sakurarr", charset="UTF-8"'},
         )
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        # Ask each time whether a file changed, so an update never mixes old and new parts.
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 def require_title(value: str) -> str:
@@ -173,6 +183,8 @@ class SeriesCreate(BaseModel):
     metadata_chapter_count: int | None = Field(default=None, ge=1)
     enabled: bool = True
     backfill_existing: bool = False
+    # The Monitor menu. It sets enabled and backfill_existing when given.
+    monitor: Literal["all", "new", "none"] | None = None
     local_only: bool = False
 
     @field_validator("source_url")
@@ -269,8 +281,24 @@ class QueueChapters(BaseModel):
     chapter_ids: list[int] = Field(default_factory=list, max_length=1000)
 
 
+class ChapterSelection(BaseModel):
+    chapter_ids: list[int] = Field(min_length=1, max_length=50_000)
+
+
+class ChapterMonitoring(ChapterSelection):
+    monitored: bool
+
+
+class QueueRemoval(ChapterSelection):
+    stop_monitoring: bool = False
+
+
 class SeriesUpdate(SeriesCreate):
     pass
+
+
+class SeriesAdd(SeriesCreate):
+    download_now: bool = True
 
 
 class PosterUpdate(BaseModel):
@@ -373,6 +401,7 @@ async def startup() -> None:
         )
     resume_queue()
     run_in_background(record_missing_file_sizes())
+    run_in_background(refresh_publication_info())
     monitor_task = asyncio.create_task(monitor_loop())
 
 
@@ -907,9 +936,19 @@ def check_series_settings(data: dict[str, Any], existing: dict[str, Any] | None 
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def apply_monitor_menu(data: dict[str, Any]) -> str | None:
+    choice = data.pop("monitor", None)
+    if choice:
+        data["enabled"] = choice != "none"
+        data["backfill_existing"] = choice == "all"
+    return choice
+
+
 @app.post("/api/series")
-async def create_series(payload: SeriesCreate) -> dict[str, Any]:
+async def create_series(payload: SeriesAdd) -> dict[str, Any]:
     data = payload.model_dump()
+    download_now = data.pop("download_now")
+    apply_monitor_menu(data)
     if not data["source_url"]:
         raise HTTPException(status_code=400, detail="A source URL is required when tracking a new series. Use local import for existing CBZ files.")
     data["backup_source_urls"] = without_primary_source(
@@ -932,7 +971,11 @@ async def create_series(payload: SeriesCreate) -> dict[str, Any]:
         if matches and int(matches[0].get("match_score") or 0) >= 2:
             apply_catalog_match(data, matches[0])
     series = store.create_series(data)
-    schedule_check(int(series["id"]))
+    series_id = int(series["id"])
+    run_in_background(
+        downloader.check_series(series_id, queue_found=None if download_now else False)
+    )
+    run_in_background(refresh_publication_info(series_id))
     return {"series": series}
 
 
@@ -942,6 +985,7 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
     if not existing:
         raise HTTPException(status_code=404, detail="Series not found.")
     data = payload.model_dump()
+    monitor = apply_monitor_menu(data)
     if data["source_url"]:
         data["local_only"] = False
     elif not data.get("local_only"):
@@ -958,8 +1002,13 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
     if "poster_image_url" not in payload.model_fields_set:
         data["poster_image_url"] = existing.get("poster_image_url")
     check_series_settings(data, existing)
+    if monitor:
+        store.apply_monitor_choice(series_id, monitor)
     series = store.update_series(series_id, data)
-    return {"series": series}
+    if any(data.get(name) != existing.get(name) for name in ("metadata_provider", "metadata_id")):
+        store.clear_publication_info(series_id)
+        run_in_background(refresh_publication_info(series_id))
+    return {"series": store.get_series(series_id) or series}
 
 
 @app.delete("/api/series/{series_id}")
@@ -1103,7 +1152,7 @@ async def download_missing(series_id: int) -> dict[str, Any]:
     if series.get("local_only"):
         raise HTTPException(status_code=400, detail="Add a supported source URL in Series Settings before scanning for missing chapters.")
     changed = store.mark_missing_pending(series_id)
-    store.add_event(series_id, None, "info", f"Queued {changed} skipped or failed chapter(s).")
+    store.add_event(series_id, None, "info", f"Queued {changed} missing chapter(s).")
     schedule_download(series_id)
     return {"queued": changed}
 
@@ -1129,13 +1178,44 @@ async def queue_chapters(series_id: int, payload: QueueChapters) -> dict[str, An
 
 
 @app.post("/api/chapters/{chapter_id}/retry")
-async def retry_chapter(chapter_id: int) -> dict[str, Any]:
+async def retry_chapter(chapter_id: int, replace_file: bool = False) -> dict[str, Any]:
     chapter = store.get_chapter(chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="Chapter not found.")
-    updated = store.mark_chapter_pending(chapter_id)
+    if str(chapter["source_url"]).startswith("local://"):
+        raise HTTPException(
+            status_code=400,
+            detail="This chapter came from a file on disk, so there is no page to download it from.",
+        )
+    updated = store.mark_chapter_pending(chapter_id, replace_file=replace_file)
     schedule_download(int(chapter["series_id"]))
     return {"chapter": updated}
+
+
+@app.post("/api/chapters/queue")
+async def queue_any_chapters(payload: ChapterSelection) -> dict[str, Any]:
+    """Queue missing chapters from any series."""
+    by_series: dict[int, list[int]] = {}
+    for chapter in find_chapters(payload.chapter_ids):
+        if not str(chapter["source_url"]).startswith("local://"):
+            by_series.setdefault(int(chapter["series_id"]), []).append(int(chapter["id"]))
+    queued = 0
+    for series_id, chapter_ids in by_series.items():
+        changed = store.mark_selected_pending(series_id, chapter_ids)
+        if changed:
+            queued += changed
+            store.add_event(series_id, None, "info", f"Queued {changed} selected chapter(s).")
+            schedule_download(series_id)
+    return {"queued": queued}
+
+
+@app.post("/api/chapters/monitor")
+async def monitor_chapters(payload: ChapterMonitoring) -> dict[str, Any]:
+    return {"changed": store.set_chapters_monitored(payload.chapter_ids, payload.monitored)}
+
+
+def find_chapters(chapter_ids: list[int]) -> list[dict[str, Any]]:
+    return [chapter for chapter_id in dict.fromkeys(chapter_ids) if (chapter := store.get_chapter(chapter_id))]
 
 
 @app.get("/api/chapters/{chapter_id}/file")
@@ -1157,9 +1237,82 @@ async def get_chapter_file(chapter_id: int) -> FileResponse:
 
 
 @app.get("/api/events")
-async def list_events(limit: int = 100, series_id: int | None = None) -> dict[str, Any]:
+async def list_events(
+    limit: int = 100,
+    series_id: int | None = None,
+    kind: str = "all",
+    before_id: int | None = None,
+) -> dict[str, Any]:
+    if kind not in EVENT_FILTERS:
+        raise HTTPException(status_code=400, detail="Unknown history filter.")
     bounded = max(1, min(limit, 250))
-    return {"events": store.list_events(bounded, series_id=series_id)}
+    return {"events": store.list_events(bounded, series_id=series_id, kind=kind, before_id=before_id)}
+
+
+@app.get("/api/wanted")
+async def get_wanted() -> dict[str, Any]:
+    return {"chapters": store.list_wanted()}
+
+
+@app.post("/api/queue/remove")
+async def remove_from_queue(payload: QueueRemoval) -> dict[str, Any]:
+    removed = sum(downloader.remove_chapter(chapter) for chapter in find_chapters(payload.chapter_ids))
+    if payload.stop_monitoring:
+        store.set_chapters_monitored(payload.chapter_ids, False)
+    return {"removed": removed}
+
+
+@app.get("/api/status")
+async def get_status() -> dict[str, Any]:
+    """The small numbers in the menu, cheap enough to ask for every few seconds."""
+    problems = await find_problems()
+    return {
+        **store.library_counts(),
+        "health": len(problems),
+        "health_level": problems[0]["level"] if problems else "",
+        "scan": scan_progress,
+        "version": APP_VERSION,
+    }
+
+
+@app.get("/api/system")
+async def get_system() -> dict[str, Any]:
+    now = datetime.now(SCAN_TIME_ZONE)
+    today = now.date()
+    next_scan = datetime.combine(today, daily_scan_time(), tzinfo=SCAN_TIME_ZONE)
+    if next_scan <= now:
+        next_scan = datetime.combine(today + timedelta(days=1), daily_scan_time(), tzinfo=SCAN_TIME_ZONE)
+    last_scan = store.get_setting("last_scan_at") or max(
+        (str(series["last_checked_at"]) for series in store.list_series() if series["last_checked_at"]),
+        default=None,
+    )
+    return {
+        "problems": await find_problems(fresh=True),
+        "login_enabled": bool(AUTH_USERNAME),
+        "last_scan_at": last_scan,
+        "next_scan_at": next_scan.isoformat(),
+        "scan": scan_progress,
+        "version": display_version(APP_VERSION),
+        "library_roots": [str(path) for path in LIBRARY_ROOTS],
+        "data_dir": str(DATA_DIR),
+    }
+
+
+@app.post("/api/system/scan")
+async def scan_now() -> dict[str, Any]:
+    if scan_progress is not None:
+        return {"started": False}
+    run_in_background(scan_all([series for series in store.list_series() if series["enabled"]]))
+    return {"started": True}
+
+
+async def find_problems(*, fresh: bool = False) -> list[dict[str, Any]]:
+    global folder_health
+    if fresh or folder_health is None or monotonic() - folder_health[0] > HEALTH_CACHE_SECONDS:
+        found = await asyncio.to_thread(health.folder_problems, LIBRARY_ROOTS, WORK_DIR)
+        folder_health = (monotonic(), found)
+    missing_files = store.missing_file_counts() if file_sizes_known else {}
+    return folder_health[1] + health.series_problems(store.list_series(), missing_files)
 
 
 @app.get("/api/queue")
@@ -1169,6 +1322,10 @@ async def get_queue(limit: int = 120) -> dict[str, Any]:
         decorate_chapter(chapter)
         for chapter in store.list_queue_items(("downloading",), limit=bounded)
     ]
+    for chapter in downloading:
+        chapter_id = int(chapter["id"])
+        chapter["pages_done"], chapter["pages_total"] = downloader.page_progress.get(chapter_id, (0, 0))
+        chapter["removing"] = downloader.is_being_removed(chapter_id)
     pending = [
         decorate_chapter(chapter)
         for chapter in store.list_queue_items(("pending",), limit=bounded)
@@ -1182,23 +1339,18 @@ async def get_queue(limit: int = 120) -> dict[str, Any]:
     }
 
 
-@app.get("/api/search")
-async def search_series(query: str, limit: int = 12) -> dict[str, Any]:
-    cleaned = " ".join(str(query or "").strip().split())
-    bounded = max(1, min(limit, 20))
+@app.get("/api/discover")
+async def discover_series(query: str) -> dict[str, Any]:
+    """Find new series by title or link, with the same title on several sites as one result."""
+    cleaned = " ".join(query.split())
     if len(cleaned) < 2:
-        return {
-            "query": cleaned,
-            "library_matches": [],
-            "source_matches": [],
-        }
-    library_matches = store.search_series(cleaned, limit=bounded)
-    source_matches = await scraper.search_supported_series(cleaned, limit=bounded)
-    return {
-        "query": cleaned,
-        "library_matches": library_matches,
-        "source_matches": source_matches,
-    }
+        return {"query": cleaned, "results": []}
+    provider = store.get_setting("default_metadata_provider") or DEFAULT_METADATA_PROVIDER
+    try:
+        results = await catalog.discover(cleaned, provider, store.list_series())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"query": cleaned, "results": results}
 
 
 def run_in_background(work: Coroutine[Any, Any, None]) -> None:
@@ -1232,10 +1384,26 @@ def resume_queue() -> None:
 
 async def record_missing_file_sizes() -> None:
     """Fill in sizes for files saved before sizes were stored, without blocking the app."""
+    global file_sizes_known
+    file_sizes_known = False
     chapters = store.chapters_missing_file_size()
     for start in range(0, len(chapters), 100):
         sizes = await asyncio.to_thread(measure_files, chapters[start : start + 100])
         store.set_file_sizes(sizes)
+    file_sizes_known = True
+
+
+async def refresh_publication_info(series_id: int | None = None) -> None:
+    """Ask the catalogs whether series are still running, at most once a week each."""
+    oldest = datetime.now(timezone.utc) - timedelta(days=PUBLICATION_INFO_DAYS)
+    due = [
+        series
+        for series in store.list_series()
+        if (series_id is None or int(series["id"]) == series_id)
+        and not happened_since(series.get("metadata_checked_at"), oldest)
+    ]
+    for found_id, (status, comic_type) in (await catalog.publication_info(due)).items():
+        store.set_publication_info(found_id, status, comic_type)
 
 
 def measure_files(chapters: list[tuple[int, str]]) -> list[tuple[int, str, int]]:
@@ -1259,37 +1427,60 @@ async def monitor_loop() -> None:
         await asyncio.sleep(SCHEDULER_POLL_SECONDS)
 
 
+def daily_scan_time() -> time:
+    try:
+        return datetime.strptime(store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME, "%H:%M").time()
+    except ValueError:
+        return datetime.strptime(DEFAULT_SCAN_TIME, "%H:%M").time()
+
+
 async def run_daily_scan(local_now: datetime) -> None:
     """Scan every monitored series once a day, resuming the rest after a restart."""
-    try:
-        scan_time = datetime.strptime(
-            store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME,
-            "%H:%M",
-        ).time()
-    except ValueError:
-        scan_time = datetime.strptime(DEFAULT_SCAN_TIME, "%H:%M").time()
+    scan_time = daily_scan_time()
     today = local_now.date().isoformat()
     if local_now.time() < scan_time or store.get_setting("last_global_scan_date") == today:
         return
+    if scan_progress is not None:
+        # A scan started by hand is still running, so look again shortly.
+        return
 
     due_at = datetime.combine(local_now.date(), scan_time, tzinfo=local_now.tzinfo)
-    for series in store.list_series():
-        if series["enabled"] and not checked_since(series, due_at):
+    await scan_all(
+        [
+            series
+            for series in store.list_series()
+            if series["enabled"] and not happened_since(series.get("last_checked_at"), due_at)
+        ]
+    )
+    store.set_setting("last_global_scan_date", today)
+    run_in_background(refresh_publication_info())
+
+
+async def scan_all(series_list: list[dict[str, Any]]) -> None:
+    """Scan series one after another and queue what is missing."""
+    global scan_progress
+    scan_progress = {"done": 0, "total": len(series_list), "title": ""}
+    try:
+        for index, series in enumerate(series_list):
+            scan_progress = {"done": index, "total": len(series_list), "title": series["title"]}
             series_id = int(series["id"])
             await downloader.check_series(series_id, force_download=False)
             # Download separately, so a long queue does not hold up the next scan.
             schedule_download(series_id)
-    store.set_setting("last_global_scan_date", today)
+        store.set_setting("last_scan_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        run_in_background(record_missing_file_sizes())
+    finally:
+        scan_progress = None
 
 
-def checked_since(series: dict[str, Any], moment: datetime) -> bool:
+def happened_since(value: Any, moment: datetime) -> bool:
     try:
-        checked_at = datetime.fromisoformat(str(series.get("last_checked_at") or ""))
+        happened_at = datetime.fromisoformat(str(value or ""))
     except ValueError:
         return False
-    if checked_at.tzinfo is None:
-        checked_at = checked_at.replace(tzinfo=timezone.utc)
-    return checked_at >= moment
+    if happened_at.tzinfo is None:
+        happened_at = happened_at.replace(tzinfo=timezone.utc)
+    return happened_at >= moment
 
 
 def decorate_chapter(chapter: dict[str, Any]) -> dict[str, Any]:
