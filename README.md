@@ -128,6 +128,12 @@ The app is laid out like Sonarr, with one page per job:
 - **Settings**: naming, metadata, the daily check, reader links and the theme.
 - **System**: problems that need attention, the daily check, backup and restore.
 
+On an iPhone Duo the controls move to the right side as icons, and an open phone shows the library beside one series.
+
+## Home Screen App
+
+Open Sakurarr in Safari, then choose Share and `Add to Home Screen`. Chrome and Edge offer `Install` in the address bar or menu. Use HTTPS: without it the app cannot show its own page when the server is out of reach. Sakurarr always needs a connection to the server, and chapters are not stored on the phone.
+
 ## Add a Series
 
 Paste a supported series URL such as:

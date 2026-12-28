@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.10.0
+
+### New
+
+- iPhone Duo layout. Closed, or open and held sideways, the controls are icons on the right. Open, the library stays on the left of the fold and one series on the right. Held upright, there are bars at the top and bottom.
+- Sakurarr can be added to the Home Screen or installed from a browser, with its own icon.
+- When the server cannot be reached, a page says so and has a Try again button. This needs HTTPS.
+
+### Fixed
+
+- The source link in Settings and the clone address in the README use the new repository name.
+
+### After you update
+
+- Other phones, tablets and computers keep the layout they had.
+- The example Compose file now calls the service and container `sakurarr`. If you update from the example, run `docker compose up -d --remove-orphans` once so the old container is replaced.
+
 ## 2.9.0
 
 ### New
