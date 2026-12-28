@@ -120,6 +120,12 @@ docker compose up -d
 | Save or restore your library | [Backups](https://deepdaddyttv.github.io/Sakurarr/backups.html) |
 | Use Sakurarr from scripts | [API](https://deepdaddyttv.github.io/Sakurarr/api.html) |
 
+## Support
+
+If Sakurarr has been useful, you can support the project here:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-7f2f4f?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/DeepDaddyTTV)
+
 ## Before you start
 
 Use Sakurarr only for content you are allowed to keep. It reads public pages and does not get around sign-ins, paywalls or copy protection. The screenshots use made-up series.
