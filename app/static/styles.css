@@ -7,6 +7,7 @@
 }
 
 :root {
+  --hd: calc(56px + env(safe-area-inset-top));
   color-scheme: dark;
   --bg: oklch(24% 0.014 260);
   --warm: oklch(27% 0.014 260);
@@ -100,9 +101,9 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 
 .hd {
   position: sticky; top: 0; z-index: 20;
-  height: 56px; flex: none;
+  height: var(--hd); flex: none;
   display: flex; align-items: center; gap: 12px;
-  padding: 0 20px;
+  padding: env(safe-area-inset-top) 20px 0;
   background: var(--head);
   border-bottom: 1px solid var(--headline);
   color: #fff;
@@ -182,7 +183,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .ct { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #body { flex: 1; min-width: 0; }
 .tb {
-  position: sticky; top: 56px; z-index: 10;
+  position: sticky; top: var(--hd); z-index: 10;
   min-height: 52px; display: flex; align-items: center; gap: 2px;
   padding: 0 20px;
   background: var(--warm); border-bottom: 1px solid var(--line);
@@ -395,13 +396,14 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .why.phone { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
   .t .name { width: auto; }
   .t .when { white-space: normal; }
-  .hd { padding: 0 14px; height: 52px; }
+  :root { --hd: calc(52px + env(safe-area-inset-top)); }
+  .hd { padding-inline: 14px; }
   .ham { display: flex; }
   .brand { width: auto; }
   .brand span { display: none; }
   .hs { flex: 1; }
   .hs input { height: 38px; font-size: 16px; }
-  .offline-note { position: absolute; left: 0; right: 0; top: 52px; background: var(--red); text-align: center; padding: 4px; }
+  .offline-note { position: absolute; left: 0; right: 0; top: var(--hd); background: var(--red); text-align: center; padding: 4px; }
   .nav { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 264px; overflow-y: auto; transform: translateX(-100%); visibility: hidden; transition: transform 0.18s, visibility 0.18s; }
   .menu-open .nav { transform: none; visibility: visible; box-shadow: 0 0 60px #000; }
   .menu-open .shade { display: block; position: fixed; inset: 0; z-index: 25; background: #0009; }
@@ -409,7 +411,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .nav a { min-height: 44px; }
   .nav a.c { min-height: 40px; }
   .bd { padding: 18px 14px 36px; }
-  .tb { top: 52px; padding: 6px 8px; gap: 0; justify-content: space-around; overflow-x: auto; }
+  .tb { padding: 6px 8px; gap: 0; justify-content: space-around; overflow-x: auto; }
   .tb i, .tb .sp { display: none; }
   .tb button, .tb a.b, .tb label { flex-direction: column; height: 48px; min-width: 52px; padding: 5px 8px; gap: 4px; font-size: 12px; line-height: 1.2; border-radius: 12px; justify-content: center; }
   .tb select { height: 18px; font-size: 12px; max-width: 96px; padding: 0; }
@@ -449,6 +451,135 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .result img, .result .noart { width: 72px; height: 108px; }
   .alert { flex-wrap: wrap; }
 }
+
+/* ---------- menus that open from a button ---------- */
+
+.pop { position: relative; }
+.pop summary { display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; list-style: none; }
+.pop summary::-webkit-details-marker { display: none; }
+.pop .menu {
+  position: absolute; z-index: 30; right: 0; top: calc(100% + 6px); width: 224px;
+  max-height: calc(100dvh - 80px); overflow-y: auto; padding: 6px; border-radius: 10px;
+  background: var(--card); border: 1px solid var(--line2); box-shadow: 0 18px 40px -14px #000c;
+}
+.pop .menu > :is(a, button), .pop .menu form button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 12px;
+  width: 100%; height: auto; min-height: 44px; padding: 0 12px; border-radius: 6px;
+  flex-direction: row; font-size: 14px; font-weight: 500; line-height: 1.5; color: var(--ink); text-align: left;
+}
+.pop .menu > :is(a, button):not(:disabled):hover, .pop .menu form button:hover { background: var(--on); text-decoration: none; }
+.pop .menu .on svg { color: var(--acc); }
+.pop .menu .f { display: block; height: auto; margin: 6px 6px 12px; padding: 0; white-space: normal; }
+.pop .menu .f select { max-width: none; min-height: 44px; font-size: 16px; font-weight: 400; background: var(--bg); border: 1px solid var(--line2); padding: 8px 12px; }
+.pop .menu hr { margin: 6px 4px; }
+
+/* ---------- controls on the right: iPhone Duo closed, or open and held sideways ---------- */
+
+/* iOS keeps a column of its own beside the page and paints it in the page's color. */
+.railed { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; background: var(--side); min-height: 100dvh; }
+.railed > .hd { grid-area: 1 / 1; }
+.railed > .main { grid-area: 2 / 1; min-width: 0; background: var(--bg); }
+.railed :is(.nav, .shade, .ham) { display: none; }
+.rail {
+  position: sticky; top: 0; z-index: 22; grid-area: 1 / 2 / 3 / 3;
+  width: calc(56px + env(safe-area-inset-right)); height: 100dvh;
+  padding: max(10px, env(safe-area-inset-top)) env(safe-area-inset-right) max(10px, env(safe-area-inset-bottom)) 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--side);
+}
+.acts { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.acts.scrolls { min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.acts > :is(button, a, label, .b), .acts > .pop > summary {
+  position: relative; flex: none; width: 44px; height: 44px; padding: 0; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center; color: var(--ink);
+}
+.acts > :is(button, a):not(:disabled):hover, .acts > .pop > summary:hover { background: var(--card); text-decoration: none; }
+.acts > .on:not(.pop), .acts > .pop.on > summary, .acts > .pop[open] > summary { background: var(--on); color: var(--acc); }
+[data-theme="light"] .acts > .on:not(.pop), [data-theme="light"] .acts > .pop:is(.on, [open]) > summary { background: var(--card); }
+.acts > :is(button, a, label, .b) > svg, .acts > .pop > summary > svg { width: 22px; height: 22px; }
+.acts > :is(button, a) > span:not(.bdg), .acts > .pop > summary > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.acts > a > .bdg { position: absolute; right: 0; top: 2px; min-width: 18px; margin: 0; padding: 0 5px; line-height: 17px; text-align: center; }
+.acts > :is(i, .sp) { display: none; }
+/* Sort and filter lists open from their icon. */
+.acts > label > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.acts > label:focus-within { outline: 2px solid var(--acc); outline-offset: 2px; }
+.acts .pop .menu { right: calc(100% + 8px); top: 0; }
+.acts .pop.up .menu { top: auto; bottom: 0; max-height: calc(100dvh - 24px); }
+.railed .notice { left: auto; right: calc(70px + env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); max-width: min(440px, calc(100vw - 84px)); }
+.railed .tb.foot > button { flex: none; padding-inline: 8px; }
+[data-pose="closed"].on-series:not(.offline) .hd, :is([data-pose="closed"], [data-pose="sideways"]) .account { display: none; }
+:is([data-pose="sideways"], [data-pose="upright"]) .brand span { display: inline; }
+:is([data-pose="sideways"], [data-pose="upright"]) .hs { flex: 0 1 320px; }
+:is([data-pose="closed"], [data-pose="sideways"], [data-pose="upright"]) .po .st { left: 8px; top: 8px; font-size: 11px; padding: 5px 9px; gap: 6px; }
+
+/* ---------- iPhone Duo open: the library beside one series ---------- */
+
+.split { height: 100dvh; overflow: hidden; }
+.split > .main { min-height: 0; }
+/* The fold is 475px from the left edge, half of the inner display. */
+.pane { width: 475px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); }
+.pane .tb { top: 0; padding: 4px 8px; }
+.pane .tb.foot { top: auto; padding-bottom: max(6px, env(safe-area-inset-bottom)); overflow-x: auto; }
+.pane .tb > :is(button, a.b), .pane .pop > summary { height: 44px; padding: 0 12px; border-radius: 99px; gap: 7px; font-size: 13px; font-weight: 500; }
+.pane .pop { margin-left: auto; white-space: nowrap; }
+.pane .bd { padding: 20px 20px 36px 22px; }
+.pane .pg { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 14px; }
+.pane .st { left: 8px; top: 8px; }
+.pane .t .chapters { width: 46%; }
+.split .ct { overflow-y: auto; }
+/* Half a display is as narrow as a phone. */
+.split .wide { display: none; }
+.split .why.phone { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.split .ct .bd { padding: 14px 16px 36px; }
+.split .hero .in { padding: 20px 16px 18px; min-height: 0; }
+.split .hero img { display: none; }
+.split .hero h1 { font-size: 30px; }
+.split .gh { padding: 8px 10px; gap: 6px; }
+.split .gh .x { font-size: 15px; }
+.split .t.chapters th:nth-child(7) { width: 54px; }
+.split .t td, .split .t tbody th { padding: 8px 6px; }
+:is(.split, [data-pose="closed"]) .group .t tr > :first-child { width: 40px; padding: 2px 2px 2px 6px; }
+:is(.split, [data-pose="closed"]) .group .t th:nth-child(6) { width: 108px; }
+.split .t .act { padding: 2px 4px; }
+.split .t .name { width: auto; }
+.split .more { display: block; margin-left: 0; }
+.split .alert { flex-wrap: wrap; }
+[data-pose="open"] .ib { width: 44px; height: 44px; }
+[data-pose="open"] :is(.btn, .chip:is(a, button)) { min-height: 44px; }
+[data-pose="open"] .f :is(input, select, textarea) { min-height: 44px; font-size: 16px; }
+[data-pose="open"] .hs input { height: 38px; font-size: 16px; }
+[data-pose="open"] .brand { width: auto; }
+
+/* ---------- iPhone Duo open and upright: bars at the top and bottom ---------- */
+
+[data-pose="upright"] :is(.ham, .nav) { display: none; }
+[data-pose="upright"] .hd { padding-inline: 32px; }
+[data-pose="upright"] .bd { padding: 24px 32px 48px; }
+[data-pose="upright"] .hero .in { padding-inline: 32px; }
+[data-pose="upright"] .ct > .tb { padding: 4px 20px; justify-content: flex-start; }
+[data-pose="upright"] .ct > .tb .sp { display: block; }
+[data-pose="upright"] .ct > .tb > :is(button, a.b, label) { flex-direction: row; height: 44px; min-width: 0; padding: 0 11px; gap: 7px; font-size: 13px; border-radius: 99px; }
+[data-pose="upright"] .ct > .tb select { height: 34px; font-size: 13px; }
+[data-pose="upright"] .pg { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px 20px; }
+[data-pose="upright"] .tb.foot { bottom: var(--tabs); padding-bottom: 4px; }
+[data-pose="upright"] .notice { bottom: calc(var(--tabs) + 14px); }
+[data-pose="upright"] { --tabs: calc(58px + env(safe-area-inset-bottom)); }
+.tabs {
+  position: sticky; bottom: 0; z-index: 21; flex: none; height: var(--tabs);
+  padding: 0 20px env(safe-area-inset-bottom); display: flex;
+  background: var(--side); border-top: 1px solid var(--line);
+}
+.tabs > a, .tabs > .pop { position: relative; flex: 1; }
+.tabs > a, .tabs > .pop > summary {
+  height: 57px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink); text-decoration: none;
+}
+.tabs > .on, .tabs > .pop.on > summary { color: var(--acc); }
+.tabs svg { width: 22px; height: 22px; }
+.tabs > a > .bdg { position: absolute; left: calc(50% + 6px); top: 2px; margin: 0; }
+.tabs .menu { top: auto; bottom: calc(100% + 6px); }
+/* Rows inside the All pages menu keep their count at the end. */
+.pop .menu .bdg { position: static; margin-left: auto; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

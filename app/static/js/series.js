@@ -1,10 +1,10 @@
 // One series: its cover, its settings and its chapters in groups of 50.
 
 import { coverFor } from "./art.js";
-import { empty, esc, fileSize, get, icon, notify, on, openDialog, pill, plural, post, shortDate, state, toolButton, webLink } from "./core.js";
+import { empty, esc, fileSize, get, icon, linkButton, notify, on, openDialog, pill, plural, post, shortDate, state, toolButton, webLink } from "./core.js";
 import { chapterName, chapterStatus, chapterSubtitle, countLabel, deleteSeries, downloadMissing, findSeries, monitorButton, progressColor, publicationLabel, setMonitored, siteName, typeLabel } from "./shared.js";
 import { openEditor } from "./editor.js";
-import { currentParameter, refresh, render } from "./main.js";
+import { currentParameter, isSplit, refresh, render } from "./main.js";
 
 const GROUP_SIZE = 50;
 
@@ -31,13 +31,21 @@ export const seriesPage = {
     loadedFor = series.id;
     revision = series.chapters_revision;
   },
+  // On the side of an iPhone Duo, with the way back first.
+  rail(short) {
+    const series = current();
+    const back = isSplit() ? "" : linkButton("#/", "back", "Back to Series");
+    if (!series) return { main: back, more: "" };
+    const actions = scanButton(series) + missingButton(series) + toolButton("series-edit", "edit", "Edit");
+    const more = `${toolButton("series-files", "file", "Files")}${linkButton(`#/history/${series.id}`, "history", "History")}${toolButton("series-delete", "trash", "Delete")}`;
+    return short ? { main: back, more: actions + more } : { main: back + actions, more };
+  },
   toolbar() {
     const series = current();
     if (!series) return "";
-    const local = series.local_only ? 'disabled title="Add a source in Edit first"' : "";
     return `
-      ${toolButton("series-scan", "refresh", "Refresh & scan", scanning.has(series.id) ? "disabled" : local)}
-      ${toolButton("series-missing", "download", "Download missing", series.missing_count ? local : "disabled")}
+      ${scanButton(series)}
+      ${missingButton(series)}
       <i></i>
       ${toolButton("series-files", "file", "Files", "", "wide")}
       <a class="b wide" href="#/history/${series.id}">${icon("history")}<span>History</span></a>
@@ -52,6 +60,10 @@ export const seriesPage = {
     return `${hero(series)}<div class="bd">${problem(series)}${chapterGroups(series)}</div>`;
   },
 };
+
+const needsSource = (series) => (series.local_only ? 'disabled title="Add a source in Edit first"' : "");
+const scanButton = (series) => toolButton("series-scan", "refresh", "Refresh & scan", scanning.has(series.id) ? "disabled" : needsSource(series));
+const missingButton = (series) => toolButton("series-missing", "download", "Download missing", series.missing_count ? needsSource(series) : "disabled");
 
 function hero(series) {
   const cover = coverFor(series);

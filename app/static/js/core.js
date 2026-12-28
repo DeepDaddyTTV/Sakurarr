@@ -45,6 +45,10 @@ const ICONS = {
   link: "M10 14 20 4M14 4h6v6M18 13v7H4V6h7",
   folder: "M3 6h6l2 2h10v11H3z",
   menu: "M4 7h16M4 12h16M4 17h16",
+  plus: "M12 5v14M5 12h14",
+  back: "M15 5l-7 7 7 7",
+  more: "M4.5 12a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0M11.5 12a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0M18.5 12a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0",
+  logout: "M14 4H5v16h9M10 12h11M17.5 8.5 21 12l-3.5 3.5",
   sort: "M7 5v14M4 16l3 3 3-3M17 19V5M14 8l3-3 3 3",
   filter: "M4 5h16l-6 7.5V19l-4-2v-4.5z",
   down: "M6 9l6 6 6-6",
@@ -310,6 +314,13 @@ export function pill(label, color, title = "") {
 
 export function toolButton(action, iconName, label, extra = "", className = "") {
   return `<button type="button" class="${className}" data-click="${action}" ${extra}>${icon(iconName)}<span>${esc(label)}</span></button>`;
+}
+
+export const linkButton = (address, iconName, label) => `<a class="b" href="${address}">${icon(iconName)}<span>${esc(label)}</span></a>`;
+
+// A button that opens a small menu beside it.
+export function popover(iconName, label, content, className = "") {
+  return `<details class="pop ${className}"><summary>${icon(iconName)}<span>${esc(label)}</span></summary><div class="menu">${content}</div></details>`;
 }
 
 export function empty(title, text, action = "") {

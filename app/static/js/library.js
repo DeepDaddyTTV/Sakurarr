@@ -1,9 +1,10 @@
 // The library: a wall of posters or a table.
 
 import { coverFor, titleKey } from "./art.js";
-import { empty, esc, icon, on, options, plural, post, notify, remember, remembered, shortDate, state, toolButton } from "./core.js";
+import { empty, esc, field, icon, linkButton, on, options, plural, popover, post, notify, remember, remembered, shortDate, state, toolButton } from "./core.js";
 import { countLabel, deleteSeries, downloadMissing, progressBar, progressColor, publicationLabel, seriesLink, setMonitored, typeLabel } from "./shared.js";
-import { refresh, render } from "./main.js";
+import { refresh, render, splitSeries } from "./main.js";
+import { currentPose } from "./pose.js";
 import { openEditor } from "./editor.js";
 
 const SORTS = [["title", "Title"], ["latest", "Latest"], ["missing", "Missing"], ["added", "Added"]];
@@ -42,7 +43,7 @@ export function setLibrarySearch(value) {
 
 const byTitle = (left, right) => left.title.localeCompare(right.title, "en", { sensitivity: "base", numeric: true });
 
-function visibleSeries() {
+export function visibleSeries() {
   const matches = FILTERS.find(([id]) => id === filter)?.[2] || FILTERS[0][2];
   const order = {
     latest: (left, right) => String(right.last_downloaded_at || "").localeCompare(String(left.last_downloaded_at || "")),
@@ -57,19 +58,43 @@ function visibleSeries() {
 
 const chosen = () => state.series.filter((series) => selected.has(series.id));
 
+const addButton = () => linkButton("#/add", "plus", "Add new");
+const updateButton = () => toolButton("scan-all", "refresh", "Update all", state.status.scan ? "disabled" : "");
+const selectButton = () =>
+  toolButton("toggle-selecting", "check", selecting ? "Stop selecting" : "Select", `aria-pressed="${selecting}"`, selecting ? "on" : "");
+const viewButton = (label) => toolButton("toggle-view", table ? "list" : "grid", label, 'title="Switch between posters and table"');
+const sortSelect = () => `<select aria-label="Sort" data-change="library-sort">${options(SORTS, sort)}</select>`;
+
+function filterSelect() {
+  // Other types appear only once the library has one.
+  const types = new Set(state.series.map(typeLabel));
+  const filters = FILTERS.filter(([id]) => !/^Man/.test(id) || types.has(id) || id === filter);
+  return `<select aria-label="Filter" data-change="library-filter">${options(filters, filter)}</select>`;
+}
+
+const sortFields = () => field("Sort", sortSelect()) + field("Filter", filterSelect());
+const otherView = () => viewButton(table ? "Show as posters" : "Show as table");
+
 export const libraryPage = {
   title: "Series",
   toolbar() {
-    // Other types appear only once the library has one.
-    const types = new Set(state.series.map(typeLabel));
-    const filters = FILTERS.filter(([id]) => !/^Man/.test(id) || types.has(id) || id === filter);
     return `
-      ${toolButton("scan-all", "refresh", "Update all", state.status.scan ? "disabled" : "")}
-      ${toolButton("toggle-selecting", "check", selecting ? "Stop selecting" : "Select", `aria-pressed="${selecting}"`, selecting ? "on" : "")}
+      ${currentPose() === "upright" ? addButton() : ""}
+      ${updateButton()}
+      ${selectButton()}
       <span class="sp"></span>
-      ${toolButton("toggle-view", table ? "list" : "grid", table ? "Table" : "Posters", 'title="Switch between posters and table"')}
-      <label>${icon("sort")}<select aria-label="Sort" data-change="library-sort">${options(SORTS, sort)}</select></label>
-      <label>${icon("filter")}<select aria-label="Filter" data-change="library-filter">${options(filters, filter)}</select></label>`;
+      ${viewButton(table ? "Table" : "Posters")}
+      <label>${icon("sort")}${sortSelect()}</label>
+      <label>${icon("filter")}${filterSelect()}</label>`;
+  },
+  // Beside an open series there is less room, so sorting moves into a menu.
+  paneToolbar: () => `${addButton()}${selecting ? "" : updateButton()}${selectButton()}${popover("filter", "Sort and filter", sortFields() + otherView())}`,
+  rail(short) {
+    const first = selecting ? selectButton() : addButton();
+    const more = `${selecting ? "" : selectButton()}${otherView()}${linkButton("#/import", "folder", "Library import")}`;
+    return short
+      ? { main: first, more: updateButton() + more + sortFields() }
+      : { main: first + updateButton() + popover("filter", "Sort and filter", sortFields()), more };
   },
   body() {
     if (!state.series.length) {
@@ -115,8 +140,9 @@ function poster(series) {
   const cover = coverFor(series);
   const status = publicationLabel(series);
   const isChosen = selected.has(series.id);
+  const isOpen = !selecting && splitSeries() === series.id;
   return `
-    <a class="po${isChosen ? " chosen" : ""}" data-key="${series.id}" href="${seriesLink(series.id)}" ${selecting ? `data-click="pick-series" data-id="${series.id}" role="checkbox" aria-checked="${isChosen}"` : ""}>
+    <a class="po${isChosen || isOpen ? " chosen" : ""}" data-key="${series.id}" href="${seriesLink(series.id)}" ${isOpen ? 'aria-current="true"' : ""} ${selecting ? `data-click="pick-series" data-id="${series.id}" role="checkbox" aria-checked="${isChosen}"` : ""}>
       <div class="im">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" />` : `<span class="noart">${esc(series.title)}</span>`}
         ${status ? `<span class="st"><b class="${series.publication_status}"></b>${status}</span>` : ""}
         ${selecting ? `<span class="ck${isChosen ? " y" : ""}">${isChosen ? icon("check", { size: 14 }) : ""}</span>` : ""}

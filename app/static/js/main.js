@@ -1,11 +1,12 @@
 // Starts the app: menu, addresses, library search and the regular refresh.
 
 import { findCovers, titleKey, whenCoverFound } from "./art.js";
-import { esc, get, icon, notify, on, run, state, update } from "./core.js";
+import { esc, get, icon, notify, on, popover, run, state, update } from "./core.js";
 import { addPage } from "./add.js";
 import { historyPage, queuePage, wantedPage } from "./activity.js";
 import { importPage } from "./import.js";
-import { libraryPage, setLibrarySearch } from "./library.js";
+import { libraryPage, setLibrarySearch, visibleSeries } from "./library.js";
+import { currentPose, hasRail, onPoseChange } from "./pose.js";
 import { seriesPage } from "./series.js";
 import { applyTheme, settingsPage, systemPage } from "./settings.js";
 import { seriesLink } from "./shared.js";
@@ -23,7 +24,7 @@ const PAGES = {
 };
 const REFRESH_SECONDS = 5;
 
-const areas = Object.fromEntries(["nav", "toolbar", "body", "footer", "suggestions"].map((id) => [id, document.getElementById(id)]));
+const areas = Object.fromEntries(["nav", "pane", "content", "toolbar", "body", "footer", "suggestions", "rail", "tabs"].map((id) => [id, document.getElementById(id)]));
 const searchBox = document.getElementById("search");
 const accountMenu = document.getElementById("account");
 
@@ -44,9 +45,22 @@ function route() {
   return { name: known ? name : "", parameter: known ? parameter : "" };
 }
 
-export const currentParameter = () => route().parameter;
+// An open iPhone Duo shows the library on the left of the fold and one series on the right.
+export const isSplit = () => currentPose() === "open" && ["", "series"].includes(route().name) && state.series.length > 0;
 
-const currentPage = () => PAGES[route().name];
+let lastSeries = 0;
+
+// The series beside the library: the one in the address, the last one opened, or the first in the list.
+export function splitSeries() {
+  if (!isSplit()) return 0;
+  const { name, parameter } = route();
+  if (name === "series") return Number(parameter);
+  return state.series.some((series) => series.id === lastSeries) ? lastSeries : (visibleSeries()[0] || state.series[0]).id;
+}
+
+export const currentParameter = () => (isSplit() ? String(splitSeries()) : route().parameter);
+
+const currentPage = () => (isSplit() ? seriesPage : PAGES[route().name]);
 
 // ---------- drawing ----------
 
@@ -56,7 +70,16 @@ export function render() {
   const title = typeof page.title === "function" ? page.title() : page.title;
   document.title = `${title} - Sakurarr`;
   update(areas.nav, menu());
-  const toolbar = page.toolbar?.() || "";
+  const split = isSplit();
+  document.body.classList.toggle("split", split);
+  document.body.classList.toggle("on-series", page === seriesPage && !split);
+  areas.pane.hidden = !split;
+  if (split) update(areas.pane, libraryPane());
+  areas.rail.hidden = !hasRail();
+  if (hasRail()) update(areas.rail, rail(page));
+  areas.tabs.hidden = currentPose() !== "upright";
+  if (!areas.tabs.hidden) update(areas.tabs, tabs(true));
+  const toolbar = (!hasRail() && page.toolbar?.()) || "";
   areas.toolbar.hidden = !toolbar;
   update(areas.toolbar, toolbar);
   const footer = page.footer?.() || "";
@@ -68,24 +91,58 @@ export function render() {
   update(areas.body, page.bare ? body : `<div class="bd">${body}</div>`);
 }
 
+const countBadge = (count, color, words) => (count ? `<span class="bdg ${color}" title="${words}">${count.toLocaleString("en-US")}</span>` : "");
+const wantedBadge = () => countBadge(state.status.wanted, "red", "Missing chapters");
+const queueBadge = () => countBadge(state.status.queue, "purple", "Chapters in the queue");
+const healthBadge = () => countBadge(state.status.health, state.status.health_level === "error" ? "red" : "amber", "Problems");
+
 function menu() {
   const { name } = route();
-  const { wanted, queue, health, health_level: level } = state.status;
   const link = (target, iconName, label, badge = "", child = false) =>
     `<a href="#/${target}" class="${child ? "c" : ""}${name === target ? " on" : ""}" ${name === target ? 'aria-current="page"' : ""}>${iconName ? icon(iconName) : ""}<span>${label}</span>${badge}</a>`;
-  const badge = (count, color, words) => (count ? `<span class="bdg ${color}" title="${words}">${count.toLocaleString("en-US")}</span>` : "");
   const inMedia = ["", "series", "add", "import"].includes(name);
   return `
     <span class="g">Media</span>
     ${link("", "series", "Series")}
     ${inMedia ? link("add", "", "Add new", "", true) + link("import", "", "Library import", "", true) : ""}
-    ${link("wanted", "warn", "Wanted", badge(wanted, "red", "Missing chapters"))}
+    ${link("wanted", "warn", "Wanted", wantedBadge())}
     <span class="g">Activity</span>
-    ${link("queue", "download", "Queue", badge(queue, "purple", "Chapters in the queue"))}
+    ${link("queue", "download", "Queue", queueBadge())}
     ${link("history", "history", "History")}
     <hr />
     ${link("settings", "settings", "Settings")}
-    ${link("system", "system", "System", badge(health, level === "error" ? "red" : "amber", "Problems"))}`;
+    ${link("system", "system", "System", healthBadge())}`;
+}
+
+// ---------- iPhone Duo ----------
+
+function libraryPane() {
+  const footer = libraryPage.footer();
+  return `<div class="tb">${libraryPage.paneToolbar()}</div><div class="bd">${libraryPage.body()}</div>${footer ? `<div class="tb foot">${footer}</div>` : ""}`;
+}
+
+// Page actions at the top and pages at the bottom, as icons.
+function rail(page) {
+  const { main, more } = page.rail?.(currentPose() === "sideways") || { main: page.toolbar?.() || "", more: "" };
+  return `<div class="acts${page.rail ? "" : " scrolls"}">${main}${more ? popover("more", "More actions", more) : ""}</div><div class="acts">${tabs(false)}</div>`;
+}
+
+function tabs(withHistory) {
+  const { name } = route();
+  const tab = (target, iconName, label, badge = "", names = [target]) =>
+    `<a class="b${names.includes(name) ? " on" : ""}" href="#/${target}" ${names.includes(name) ? 'aria-current="page"' : ""}>${icon(iconName, { size: 22 })}<span>${label}</span>${badge}</a>`;
+  const history = tab("history", "history", "History");
+  const rest = `${withHistory ? "" : history}<hr />${tab("import", "folder", "Library import")}${tab("settings", "settings", "Settings")}${tab("system", "system", "System", healthBadge())}`;
+  const logOut = state.status.login_enabled
+    ? `<form method="post" action="/logout"><button type="submit">${icon("logout", { size: 22 })}<span>Log out</span></button></form>`
+    : "";
+  const elsewhere = ["settings", "system", ...(withHistory ? [] : ["history"])].includes(name);
+  return `
+    ${tab("", "series", "Series", "", ["", "series", "add", "import"])}
+    ${tab("wanted", "warn", "Wanted", wantedBadge())}
+    ${tab("queue", "download", "Queue", queueBadge())}
+    ${withHistory ? history : ""}
+    ${popover("menu", "All pages", `${tab("", "series", "Series")}${tab("wanted", "warn", "Wanted", wantedBadge())}${tab("queue", "download", "Queue", queueBadge())}${rest}${logOut}`, `up${elsewhere ? " on" : ""}`)}`;
 }
 
 // ---------- refreshing ----------
@@ -146,12 +203,16 @@ async function navigate() {
   closeMenu();
   closeSuggestions();
   if (shown && shown.page !== page) shown.page.leave?.();
-  if (shown?.address !== address) window.scrollTo(0, 0);
+  if (shown?.address !== address) {
+    window.scrollTo(0, 0);
+    areas.content.scrollTop = 0;
+  }
+  if (route().name === "series") lastSeries = Number(route().parameter);
   shown = { page, address };
   drawnPage = null;
   areas.body.lastMarkup = null;
   areas.body.replaceChildren();
-  if (page !== libraryPage && searchBox.value) {
+  if (page !== libraryPage && !isSplit() && searchBox.value) {
     searchBox.value = "";
     setLibrarySearch("");
   }
@@ -163,6 +224,23 @@ async function navigate() {
 }
 
 window.addEventListener("hashchange", () => void run(navigate));
+
+// Opening, closing or turning the phone keeps the page, open dialogs and the place in the list.
+const scrolled = () => {
+  if (!isSplit()) return document.scrollingElement;
+  return route().name === "series" ? areas.content : areas.pane;
+};
+let lastScroll = 0;
+document.addEventListener("scroll", () => (lastScroll = scrolled().scrollTop), { capture: true, passive: true });
+
+onPoseChange(() => {
+  if (!started) return;
+  const place = lastScroll;
+  document.querySelectorAll("details.pop[open]").forEach((menu) => (menu.open = false));
+  render();
+  scrolled().scrollTop = place;
+  void refresh().catch(console.warn);
+});
 
 // ---------- phone menu ----------
 
@@ -195,7 +273,7 @@ function closeSuggestions() {
 
 function showSuggestions() {
   const text = searchBox.value.trim();
-  if (route().name === "" || !text) return closeSuggestions();
+  if (route().name === "" || isSplit() || !text) return closeSuggestions();
   const found = state.series.filter((series) => titleKey(series.title).includes(titleKey(text))).slice(0, 7);
   areas.suggestions.innerHTML = `${found.map((series) => `<a href="${seriesLink(series.id)}">${esc(series.title)}</a>`).join("")}<a class="more" href="#/add/${encodeURIComponent(text)}">${icon("search", { size: 16 })}Search the sites for “${esc(text)}”</a>`;
   areas.suggestions.hidden = false;
@@ -204,7 +282,7 @@ function showSuggestions() {
 on("input", {
   "library-search": () => {
     setLibrarySearch(searchBox.value);
-    if (route().name === "") render();
+    if (route().name === "" || isSplit()) render();
     showSuggestions();
   },
 });
@@ -214,6 +292,7 @@ document.addEventListener("keydown", (event) => {
     closeSuggestions();
     closeMenu();
     accountMenu.open = false;
+    document.querySelectorAll("details.pop[open]").forEach((menu) => (menu.open = false));
   }
   const typing = event.target.closest?.("input, textarea, select, dialog");
   if (event.key === "/" && !typing) {
@@ -232,6 +311,9 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".hs")) closeSuggestions();
   if (!event.target.closest("#account")) accountMenu.open = false;
+  for (const menu of document.querySelectorAll("details.pop[open]")) {
+    if (!menu.contains(event.target) || event.target.closest(".menu a, .menu button")) menu.open = false;
+  }
 });
 
 // ---------- start ----------

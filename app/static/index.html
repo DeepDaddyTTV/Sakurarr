@@ -50,12 +50,15 @@
     <div class="main">
       <nav class="nav" id="nav" aria-label="Main"></nav>
       <div class="shade" data-click="menu-close"></div>
-      <main class="ct">
+      <section class="pane" id="pane" aria-label="Library" hidden></section>
+      <main class="ct" id="content">
         <div class="tb" id="toolbar" hidden></div>
         <div id="body"></div>
         <div class="tb foot" id="footer" hidden></div>
       </main>
     </div>
+    <nav class="rail" id="rail" aria-label="Controls" hidden></nav>
+    <nav class="tabs" id="tabs" aria-label="Pages" hidden></nav>
     <div class="notice" id="notice" role="status" hidden></div>
     <noscript>Sakurarr needs JavaScript.</noscript>
   </body>
