@@ -1,9 +1,9 @@
-// Library import: folders already on disk, or a reading list from another site.
+// Library import: series folders found on disk, one folder picked by hand, or a reading list.
 
-import { titleKey } from "./art.js";
-import { busy, esc, field, get, icon, notify, on, options, pill, plural, post, state } from "./core.js";
-import { namingField } from "./editor.js";
-import { seriesLink } from "./shared.js";
+import { imageUrl, titleKey } from "./art.js";
+import { busy, dateTime, empty, esc, field, get, icon, notify, on, openDialog, options, pill, plural, post, state, toolButton, update } from "./core.js";
+import { MONITOR_CHOICES, namingField } from "./editor.js";
+import { progressBar, publicationLabel, seriesLink } from "./shared.js";
 import { refresh, render } from "./main.js";
 
 const PROVIDERS = [
@@ -18,33 +18,58 @@ const PROVIDERS = [
 
 let folders = null;
 let chosenFolder = "";
+let readingList = false;
 let list = null;
 let unticked = new Set();
 let matched = null;
 
+// Folders found on disk. Choices are kept by path, because the list changes while it is open.
+let found = null;
+let showHidden = false;
+let download = false;
+const left = new Set();
+const monitoring = new Map();
+
 const lastPart = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
+const isFoundView = () => !(matched || list || folders || readingList);
+const isImporting = () => Boolean(found?.import);
 
 export const importPage = {
   title: "Library import",
+  get refreshSeconds() {
+    return found?.import?.running || found?.checking ? 2 : 5;
+  },
+  async load() {
+    if (isFoundView()) found = await get("/api/library/found");
+  },
+  toolbar() {
+    if (!isFoundView()) return "";
+    const checking = found?.checking;
+    return `
+      <button type="button" data-click="found-check" ${checking ? "disabled" : ""}>${icon("refresh")}<span>${checking ? "Checking…" : 'Check <span class="wide">folders </span>now'}</span></button>
+      <i></i>
+      <button type="button" data-click="browse" data-path="">${icon("folder")}<span>Browse<span class="wide"> folders</span></span></button>
+      ${toolButton("open-reading-list", "list", "Reading list")}
+      <span class="sp"></span>
+      <label>${icon("filter")}<select aria-label="Show" data-change="found-filter">${options([["", "Not in library"], ["hidden", "Hidden folders"]], showHidden ? "hidden" : "")}</select></label>`;
+  },
+  footer() {
+    if (!isFoundView() || isImporting() || showHidden) return "";
+    const chosen = chosenFolders();
+    if (!chosen.length) return "";
+    const files = chosen.reduce((sum, item) => sum + item.file_count, 0);
+    const missing = chosen.reduce((sum, item) => sum + (monitorOf(item) === "all" ? item.match.total - item.match.have : 0), 0);
+    return `<strong>${chosen.length} selected<span class="wide">, ${plural(files, "file")}</span></strong><span class="sp"></span>
+      ${missing ? `<label class="ckb"><input type="checkbox" data-change="found-download" ${download ? "checked" : ""} />Also download the ${plural(missing, "missing chapter")}</label>` : ""}
+      <button class="btn p" type="button" data-click="found-import">Import ${plural(chosen.length, "series", "series")}</button>`;
+  },
   body() {
     if (matched) return sourcesStep();
     if (list) return titlesStep();
     if (folders) return folderStep();
-    return `
-      <h1 class="h">Library import</h1><p class="sub">Bring in what you already have.</p>
-      <div class="two cards">
-        <section class="cd pad">${icon("folder", { size: 24 })}<h2 class="h">Folders on disk</h2>
-          <p class="sub">Pick a series folder of CBZ files. Sakurarr reads the chapters without moving or changing them.</p>
-          <button class="btn p" type="button" data-click="browse" data-path="">Browse folders</button></section>
-        <section class="cd pad">${icon("list", { size: 24 })}<h2 class="h">Reading list</h2>
-          <p class="sub">Keeps your status and progress. No passwords are needed.</p>
-          <form data-submit="anilist-import">${field("Public AniList username", '<input name="username" maxlength="40" required autocomplete="off" />')}
-            <button class="btn p" type="submit">Import list</button></form>
-          <hr />
-          <form data-submit="file-import">${field("Or an export file from", `<select name="provider">${options(PROVIDERS, "mal")}</select>`)}
-            ${field("CSV, JSON or XML file", '<input name="file" type="file" accept=".csv,.json,.xml,text/csv,application/json,text/xml,application/xml" required />')}
-            <button class="btn" type="submit">Upload file</button></form></section>
-      </div>`;
+    if (readingList) return readingListStep();
+    if (!found) return '<p class="sub">Loading…</p>';
+    return isImporting() ? progressStep() : foundStep();
   },
   leave: reset,
 };
@@ -52,12 +77,299 @@ export const importPage = {
 function reset() {
   folders = null;
   chosenFolder = "";
+  readingList = false;
   list = null;
   matched = null;
   unticked = new Set();
 }
 
-// ---------- folders ----------
+// ---------- folders found on disk ----------
+
+const listed = () => (found?.folders || []).filter((item) => item.hidden === showHidden);
+const isReady = (item) => Boolean(item.match) && item.state !== "searching";
+const chosenFolders = () => listed().filter((item) => isReady(item) && !left.has(item.path));
+const monitorOf = (item) => monitoring.get(item.path) || "all";
+const matchDetails = (match) => [match.type, publicationLabel({ publication_status: match.status }), match.site_name].filter(Boolean).join(" · ");
+const inWords = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] || "");
+
+function thumb(address) {
+  const cover = imageUrl(address);
+  return cover ? `<img class="thumb" src="${esc(cover)}" alt="" loading="lazy" />` : `<span class="thumb">${icon("book", { size: 16 })}</span>`;
+}
+
+function foundStep() {
+  const items = listed();
+  const checked = found.last_check_at ? dateTime(found.last_check_at).replace(/^\w+day|^Tomorrow/, (day) => day.toLowerCase()).replace(", ", " at ") : "";
+  const where = `Found in ${esc(inWords(found.roots))}${checked ? `, last checked ${esc(checked)}` : ""}. Importing never moves, renames or changes your files.`;
+  if (!items.length) {
+    if (showHidden) return empty("No hidden folders", "Folders you hide from Library import are listed here.");
+    if (found.checking || !found.last_check_at) return empty("Looking through your folders", `Sakurarr reads the names in ${inWords(found.roots)}. New series folders show up here.`);
+    return empty("Every folder is in your library", `Sakurarr looked in ${inWords(found.roots)}${checked ? `, last ${checked}` : ""}. Folders you add show up here.`);
+  }
+  const count = `${items.length.toLocaleString("en-US")} ${items.length === 1 ? "folder is" : "folders are"}`;
+  const all = items.filter(isReady);
+  const everyOne = all.length > 0 && all.every((item) => !left.has(item.path));
+  return `
+    <h1 class="h">${count} ${showHidden ? "hidden" : "not in your library"}</h1><p class="sub">${where}</p>
+    <div class="tw"><table class="t found"><thead><tr><th class="tick">${showHidden ? "" : `<input type="checkbox" data-change="found-all" aria-label="Select every folder with a match" ${everyOne ? "checked" : ""} ${all.length ? "" : "disabled"} />`}</th><th scope="col">Folder</th><th scope="col" class="count">Files</th><th scope="col" class="match">Series</th><th scope="col" class="have">Chapters you have</th><th scope="col" class="monitor">${showHidden ? "" : "Monitor"}</th></tr></thead>
+    <tbody>${items.map(foundRow).join("")}</tbody></table></div>`;
+}
+
+function foundRow(item) {
+  const name = lastPart(item.path);
+  const ready = isReady(item);
+  const path = `data-path="${esc(item.path)}"`;
+  const action = item.hidden
+    ? `<button class="btn" type="button" data-click="found-show" ${path}>Show again</button>`
+    : `<select aria-label="Monitor ${esc(name)}" data-change="found-monitor" ${path} ${ready ? "" : "disabled"}>${options(MONITOR_CHOICES, monitorOf(item))}</select>`;
+  return `<tr data-key="${esc(item.path)}">
+    <td class="tick">${item.hidden ? "" : `<input type="checkbox" data-change="found-tick" ${path} aria-label="Import ${esc(name)}" ${ready ? (left.has(item.path) ? "" : "checked") : "disabled"} />`}</td>
+    <th scope="row"><strong>${esc(name)}</strong><span class="path">${esc(item.path)}</span></th>
+    <td class="n count">${plural(item.file_count, "file")}</td>
+    <td class="match">${item.hidden ? "" : matchCell(item, name, path)}</td>
+    <td class="have">${ready ? haveBar(item.match) : '<span class="n none">–</span>'}</td>
+    <td class="monitor">${action}</td></tr>`;
+}
+
+function matchCell(item, name, path) {
+  if (item.state === "searching") return '<span class="sub">Looking for a match…</span>';
+  if (isReady(item)) {
+    return `<div class="matchcell">${thumb(item.match.cover_image_url)}<div><strong>${esc(item.match.title)}</strong><span class="path">${esc(matchDetails(item.match))}</span></div><button class="ib" type="button" data-click="match-open" ${path} title="Change match" aria-label="Change match for ${esc(name)}">${icon("edit", { size: 17 })}</button></div>`;
+  }
+  const count = item.candidates.length;
+  const exact = item.candidates.filter((candidate) => candidate.exact);
+  const label =
+    exact.length === 1 && exact[0].library_id
+      ? pill(`${exact[0].title} is already in your library`)
+      : count
+        ? pill(`${count} possible ${count === 1 ? "match" : "matches"}`, "amber")
+        : pill("No match found");
+  return `<div class="matchcell"><div>${label}</div><button class="btn" type="button" data-click="match-open" ${path}>${count ? "Choose" : "Search"}</button></div>`;
+}
+
+function haveBar({ have, total, status }) {
+  const color = have < total ? "red" : status === "ended" ? "green" : "blue";
+  return `<div class="meter">${progressBar(have, total, color)}<span class="n">${have} / ${total}</span></div>`;
+}
+
+// ---------- import progress ----------
+
+function progressStep() {
+  const { items, running, stopping } = found.import;
+  const done = items.filter((item) => item.state === "imported").length;
+  const heading = running ? `Importing ${plural(items.length, "series", "series")}` : `${done} of ${items.length} series imported`;
+  return `
+    <div class="narrow"><h1 class="h">${heading}</h1>
+      <p class="sub">${running ? "You can leave this page. Nothing is downloaded for a series until its files are read." : "Your files were not moved, renamed or changed."}</p>
+      <div class="cd"><table class="t found importing"><tbody>${items.map(progressRow).join("")}</tbody></table></div>
+      <div class="row">${
+        running
+          ? `<button class="btn" type="button" data-click="import-stop" ${stopping ? "disabled" : ""}>${stopping ? "Stopping after this series" : "Stop after this series"}</button>`
+          : '<button class="btn p" type="button" data-click="import-close">Show the other folders</button>'
+      }<a class="btn" href="#/">Open library</a></div></div>`;
+}
+
+function progressRow(item) {
+  const words = {
+    waiting: [pill("Waiting"), plural(item.files, "file")],
+    reading: [pill("Reading files", "purple"), readingDetail(item)],
+    imported: [pill("Imported", "green"), importedDetail(item)],
+    failed: [pill("Not imported", "red"), item.detail],
+    stopped: [pill("Stopped"), "Not imported. The folder is still in the list."],
+  };
+  const [state, detail] = words[item.state];
+  const finished = item.state === "imported";
+  const title = finished ? `<a href="${seriesLink(item.series_id)}">${esc(item.title)}</a>` : esc(item.title);
+  const color = item.state === "reading" ? "purple" : item.missing ? "red" : "green";
+  return `<tr data-key="${esc(item.path)}"><th scope="row"><strong>${title}</strong></th><td class="state">${state}</td><td class="detail">${["failed", "stopped"].includes(item.state) ? "" : progressBar(finished ? item.linked : item.read, finished ? item.linked + item.missing : item.files, color)}<span class="path">${esc(detail)}</span></td></tr>`;
+}
+
+function readingDetail(item) {
+  if (!item.read) return "Asking the source for its chapters";
+  const time = item.seconds_left === null ? "" : item.seconds_left < 60 ? ", less than a minute left" : `, about ${plural(Math.round(item.seconds_left / 60), "minute")} left`;
+  return `${item.read.toLocaleString("en-US")} of ${plural(item.files, "file")} read${time}`;
+}
+
+function importedDetail(item) {
+  const missing = item.missing ? `${plural(item.missing, "chapter")} not in the folder.` : "Nothing is missing.";
+  const unclear = item.left ? ` ${plural(item.left, "file")} without a clear chapter: open the series to match ${item.left === 1 ? "it" : "them"}.` : "";
+  return `${plural(item.linked, "file")} linked. ${missing}${unclear}`;
+}
+
+// ---------- choosing a match ----------
+
+let matching = null;
+
+function openMatch(item) {
+  matching = { path: item.path, name: lastPart(item.path), files: item.file_count, candidates: item.candidates, searching: false, failure: "" };
+  const chapters = item.chapters ? `, ${item.chapters}` : "";
+  const dialog = openDialog({
+    title: `Which series is “${matching.name}”?`,
+    name: "match-search",
+    body: `<p class="sub">${esc(item.path)} holds ${plural(item.file_count, "file")}${esc(chapters)}.</p>
+      <div class="big-search">${icon("search")}<input type="search" name="query" value="${esc(item.title)}" minlength="2" maxlength="500" autocomplete="off" aria-label="Search by title or paste a link" /><button class="btn" type="submit">Search</button></div>
+      <p class="sub">Search by title, or paste a link to the series page.</p><div data-candidates></div>`,
+    footer: `<button class="btn" type="button" data-click="match-hide">Hide this folder</button><span class="sp"></span><button class="btn" type="button" data-click="match-local">Import files only, without a source</button><button class="btn" type="button" data-click="close-dialog">Cancel</button>`,
+    onClose: () => {
+      matching = null;
+    },
+  });
+  matching.dialog = dialog;
+  drawCandidates();
+  void countCandidates(matching);
+}
+
+function drawCandidates() {
+  if (!matching) return;
+  const { candidates, searching, failure } = matching;
+  const counted = candidates.filter((item) => item.total);
+  const best = counted.length === candidates.length ? counted.filter((item) => !item.library_id).sort((one, two) => two.have - one.have)[0] : null;
+  const rows = candidates.map((item, index) => candidateRow(item, index, item === best && item.have > 0)).join("");
+  const nothing = failure || (searching ? "Asking the sites. This can take up to half a minute." : "Nothing found. Try another spelling, or paste a link to the series page.");
+  update(matching.dialog.querySelector("[data-candidates]"), searching || !rows ? `<p class="sub" role="status">${esc(nothing)}</p>` : rows);
+}
+
+function candidateRow(item, index, isBest) {
+  const backups = item.sources.length - 1;
+  const details = `${matchDetails(item)}${backups ? `, ${plural(backups, "backup source")}` : ""}`;
+  const action = item.library_id
+    ? `<a class="btn" href="${seriesLink(item.library_id)}">${icon("check", { size: 16 })}In library</a>`
+    : `<button class="btn${isBest ? " p" : ""}" type="button" data-click="match-use" data-index="${index}">Use this</button>`;
+  return `<div class="cand${isBest ? " on" : ""}">${thumb(item.cover_image_url)}<div><strong>${esc(item.title)}</strong><span class="sub">${esc(details)}</span><span class="sub">${esc(fitWords(item))}</span></div>${isBest ? pill("Best match", "green") : ""}${action}</div>`;
+}
+
+function fitWords(item) {
+  if (item.library_id) return "To use this folder for it, change the folder in Edit on its page.";
+  if (item.error) return item.error;
+  if (item.total === null) return "Counting its chapters…";
+  const files = matching.files;
+  const fit = item.have >= files ? `All ${files} of your files fit.` : item.have ? `${item.have} of your ${plural(files, "file")} fit.` : "None of your files fit.";
+  return `${plural(item.total, "chapter")} listed. ${files === 1 && item.have ? "Your file fits." : fit}`;
+}
+
+// One after another, so the sites are not asked for everything at once.
+async function countCandidates(session) {
+  const { candidates } = session;
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (candidates[index].total !== null || candidates[index].library_id) continue;
+    let counted;
+    try {
+      ({ candidate: counted } = await post("/api/library/found/count", { path: session.path, index }));
+    } catch (error) {
+      counted = { ...candidates[index], error: error.message };
+    }
+    if (matching !== session || session.candidates !== candidates) return;
+    candidates[index] = counted;
+    drawCandidates();
+  }
+}
+
+const findFound = (path) => found.folders.find((item) => item.path === path);
+
+async function startImport(chosen, withDownloads) {
+  await post("/api/library/found/import", { folders: chosen, download: withDownloads });
+  await refresh();
+}
+
+async function hideFolder(path, hidden) {
+  await post("/api/library/found/hide", { path, hidden });
+  await refresh();
+}
+
+on("click", {
+  "found-check": async (button) => {
+    await busy(button, () => post("/api/library/found/check"));
+    await refresh();
+  },
+  "found-import": async (button) => {
+    const chosen = chosenFolders().map((item) => ({ path: item.path, monitor: monitorOf(item) }));
+    await busy(button, () => startImport(chosen, download));
+    download = false;
+  },
+  "found-show": (button) => hideFolder(button.dataset.path, false),
+  "import-stop": async () => {
+    await post("/api/library/found/import/stop");
+    await refresh();
+  },
+  "import-close": async () => {
+    await post("/api/library/found/import/close");
+    await refresh();
+  },
+  "match-open": (button) => openMatch(findFound(button.dataset.path)),
+  "match-use": async (button) => {
+    const { path, dialog } = matching;
+    await busy(button, () => post("/api/library/found/choose", { path, index: Number(button.dataset.index) }));
+    left.delete(path);
+    dialog.close();
+    await refresh();
+  },
+  "match-hide": async () => {
+    const { path, dialog, name } = matching;
+    dialog.close();
+    await hideFolder(path, true);
+    notify(`${name} is hidden. Choose Hidden folders to see it again.`);
+  },
+  "match-local": async (button) => {
+    const { path, dialog } = matching;
+    await busy(button, () => startImport([{ path, monitor: "local" }], false));
+    dialog.close();
+  },
+  "open-reading-list": () => {
+    readingList = true;
+    render();
+  },
+});
+
+on("change", {
+  "found-filter": (element) => {
+    showHidden = element.value === "hidden";
+    render();
+  },
+  "found-tick": (element) => {
+    if (element.checked) left.delete(element.dataset.path);
+    else left.add(element.dataset.path);
+    render();
+  },
+  "found-all": (element) => {
+    for (const item of listed().filter(isReady)) {
+      if (element.checked) left.delete(item.path);
+      else left.add(item.path);
+    }
+    render();
+  },
+  "found-monitor": (element) => {
+    monitoring.set(element.dataset.path, element.value);
+    render();
+  },
+  "found-download": (element) => {
+    download = element.checked;
+  },
+});
+
+on("submit", {
+  "match-search": async (form, event) => {
+    const query = form.elements.query.value.trim();
+    if (query.length < 2) throw new Error("Enter at least two letters, or a link.");
+    const session = matching;
+    session.candidates = [];
+    session.searching = true;
+    session.failure = "";
+    drawCandidates();
+    try {
+      const { candidates } = await busy(event.submitter, () => post("/api/library/found/search", { path: session.path, query }));
+      session.candidates = candidates;
+    } catch (error) {
+      session.failure = error.message;
+    } finally {
+      session.searching = false;
+    }
+    if (matching !== session) return;
+    drawCandidates();
+    await countCandidates(session);
+  },
+});
+
+// ---------- one folder, picked by hand ----------
 
 function folderStep() {
   if (chosenFolder) {
@@ -96,13 +408,27 @@ on("click", {
     chosenFolder = folders.current_path;
     render();
   },
-  "import-reset": () => {
+  "import-reset": async () => {
     reset();
     render();
+    await refresh();
   },
 });
 
 // ---------- reading list ----------
+
+function readingListStep() {
+  return `
+    <div class="narrow"><h1 class="h">Reading list</h1><p class="sub">Keeps your status and progress. No passwords are needed.</p>
+      <section class="cd pad">
+        <form data-submit="anilist-import">${field("Public AniList username", '<input name="username" maxlength="40" required autocomplete="off" />')}
+          <button class="btn p" type="submit">Import list</button></form>
+        <hr />
+        <form data-submit="file-import">${field("Or an export file from", `<select name="provider">${options(PROVIDERS, "mal")}</select>`)}
+          ${field("CSV, JSON or XML file", '<input name="file" type="file" accept=".csv,.json,.xml,text/csv,application/json,text/xml,application/xml" required />')}
+          <button class="btn" type="submit">Upload file</button></form></section>
+      <div class="row"><button class="btn" type="button" data-click="import-reset">Cancel</button></div></div>`;
+}
 
 const chosenEntries = () => list.entries.filter((entry, index) => !entry.already_tracked && !unticked.has(index));
 

@@ -181,6 +181,7 @@ const HISTORY_FILTERS = [
   ["main", "Main events"],
   ["downloads", "Downloads"],
   ["errors", "Problems"],
+  ["folders", "Folder changes"],
   ["all", "Everything"],
 ];
 const HISTORY_PAGE = 100;
@@ -230,7 +231,7 @@ export const historyPage = {
       .map((event) => {
         const { label, detail, iconName, color } = describe(event);
         return `<tr data-key="${event.id}"><td style="color:var(--${color})">${icon(iconName, { size: 17 })}</td>
-          <th scope="row">${event.series_id ? `<a href="${seriesLink(event.series_id)}">${esc(event.series_title)}</a>` : "Sakurarr"}<span class="why phone calm">${esc(detail ? `${label}: ${detail}` : label)}</span></th>
+          <th scope="row">${event.series_id ? `<a href="${seriesLink(event.series_id)}">${esc(event.series_title)}</a>` : ABOUT_FOLDERS.test(event.message) ? "Library folders" : "Sakurarr"}<span class="why phone calm">${esc(detail ? `${label}: ${detail}` : label)}</span></th>
           <td class="key">${event.chapter_key ? esc(chapterName({ chapter_key: event.chapter_key, display_title: event.chapter_title })) : ""}</td>
           <td class="wide">${esc(label)}${detail ? `<span class="more">${esc(detail)}</span>` : ""}</td><td class="n when">${esc(dateTime(event.created_at))}</td></tr>`;
       })
@@ -239,6 +240,17 @@ export const historyPage = {
       ${hasOlder ? '<div class="row"><button class="btn" type="button" data-click="history-older">Show older</button></div>' : ""}`;
   },
 };
+
+// What a check of the library folders can find, with an icon and color for each.
+const FOLDER_CHANGES = [
+  [/^New folder found|new folders found/, "folder", "amber"],
+  [/^Linked .+ files?/, "link", "green"],
+  [/^Imported \//, "folder", "green"],
+  [/renamed\. /, "file", "blue"],
+  [/ gone: /, "warn", "red"],
+  [/not linked to a chapter\.$/, "file", "amber"],
+];
+const ABOUT_FOLDERS = /^New folder|new folders found|could not be read\. The drive/;
 
 function describe(event) {
   const text = String(event.message || "");
@@ -250,7 +262,9 @@ function describe(event) {
   if (text.startsWith("Download failed")) return { label: "Download failed", detail: rest(`Download failed for ${event.chapter_title}:`), iconName, color };
   if (text.startsWith("Check failed")) return { label: "Check failed", detail: rest("Check failed:"), iconName, color };
   if (text.startsWith("Discovered")) return { label: "Found chapters", detail: rest("Discovered"), iconName: "search", color: "blue" };
-  if (text.startsWith("Removed")) return { label: "Removed from queue", detail: "", iconName: "close", color };
+  const folderChange = FOLDER_CHANGES.find(([pattern]) => pattern.test(text));
+  if (folderChange) return { label: text, detail: "", iconName: folderChange[1], color: folderChange[2] };
+  if (text.startsWith("Removed") && !text.includes("from the list")) return { label: "Removed from queue", detail: "", iconName: "close", color };
   return { label: text, detail: "", iconName, color };
 }
 

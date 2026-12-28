@@ -4,7 +4,7 @@ export const state = {
   series: [],
   settings: { variables: [], library_roots: [] },
   meta: { supported_sources: [], metadata_providers: [] },
-  status: { wanted: 0, queue: 0, health: 0, health_level: "", scan: null, version: "" },
+  status: { wanted: 0, queue: 0, found: 0, health: 0, health_level: "", scan: null, version: "" },
 };
 
 // ---------- text ----------

@@ -8,8 +8,23 @@ import { refresh, render } from "./main.js";
 
 const section = (title, text, body) => `<section class="cd pad"><h2 class="h">${title}</h2>${text ? `<p class="sub">${text}</p>` : ""}${body}</section>`;
 
+const FOLDER_CHOICES = ["folder_check", "new_folder_action", "missing_file_action", "new_file_action"];
+const folderChoice = (label, name, choices, hint) => field(label, `<select name="${name}">${options(choices, state.settings[name])}</select>`, hint);
+
+function drawHiddenFolders(paths) {
+  const area = document.getElementById("hiddenFolders");
+  if (!area) return;
+  area.innerHTML = paths.length
+    ? `<h3 class="h">Hidden folders</h3><p class="sub">These are left out of Library import.</p><table class="t"><tbody>${paths.map((path) => `<tr><th scope="row">${esc(path)}</th><td class="act"><button class="btn" type="button" data-click="show-folder" data-path="${esc(path)}">Show again</button></td></tr>`).join("")}</tbody></table>`
+    : "";
+}
+
 export const settingsPage = {
   title: "Settings",
+  // The rest of the page is drawn once, but folders may have been hidden since.
+  async ready() {
+    drawHiddenFolders((await get("/api/settings")).hidden_folders);
+  },
   toolbar: () => `<button type="submit" form="settingsForm">${icon("check")}<span>Save changes</span></button>`,
   // Drawn once per visit, so the regular refresh never clears what is being typed.
   once: true,
@@ -19,6 +34,13 @@ export const settingsPage = {
       ${section("Media management", "Where files go and what they are called.", `<div class="two">
         ${namingField("default_naming_format", saved.default_naming_format, "{ChapterFullTitle}", `<small>Example: <span data-preview>${esc(namingPreview(saved.default_naming_format))}</span></small>`)}
         ${field("Root folders", `<input value="${esc((saved.library_roots || []).join(", "))}" readonly />`, "Set in Docker with LIBRARY_DIRS.")}</div>`)}
+      ${section("Library folders", `Sakurarr looks through ${esc((saved.library_roots || []).join(" and "))} for files you add, rename or remove yourself.`, `<div class="two even">
+        ${folderChoice("Check the folders", "folder_check", [["6h", "Every 6 hours"], ["hourly", "Every hour"], ["daily", "Once a day"], ["manual", "Only when I ask"]], "Only file names are compared, so a check is quick. New files are opened once.")}
+        ${folderChoice("When a new series folder appears", "new_folder_action", [["list", "List it in Library import"], ["import", "Import it if the match is certain"]], "Uncertain matches always wait for you.")}
+        ${folderChoice("When a chapter’s file is gone", "missing_file_action", [["missing", "List it as missing"], ["unmonitor", "Stop monitoring the chapter"]], "It is never downloaded again without asking.")}
+        ${folderChoice("When a new file appears in a series", "new_file_action", [["link", "Link it to its chapter"], ["list", "List it, and let me choose"]], "Works with any file name that has a clear chapter number. Files named with the series’ naming format are always linked.")}</div>
+        <label class="ckb"><input type="checkbox" name="show_found_count" ${saved.show_found_count === "no" ? "" : "checked"} />Show the number of new folders in the menu</label>
+        <div id="hiddenFolders"></div>`)}
       ${section("Sources and metadata", `${state.meta.supported_source_count} sites are supported.`, `<div class="two">
         ${field("Default metadata", `<select name="default_metadata_provider">${options((state.meta.metadata_providers || []).map((item) => [item.id, item.name]), saved.default_metadata_provider)}</select>`, "Names, covers and Ongoing or Ended.")}
         ${field("Daily check (Eastern time)", `<input name="global_scan_time" type="time" required value="${esc(saved.global_scan_time)}" />`)}</div>
@@ -61,6 +83,8 @@ on("submit", {
         global_scan_time: values.global_scan_time.value,
         kavita_url: values.kavita_url.value.trim(),
         komga_url: values.komga_url.value.trim(),
+        ...Object.fromEntries(FOLDER_CHOICES.map((name) => [name, values[name].value])),
+        show_found_count: values.show_found_count.checked ? "yes" : "no",
       }),
     );
     notify("Settings saved.", "success");
@@ -68,6 +92,10 @@ on("submit", {
 });
 
 on("click", {
+  "show-folder": async (button) => {
+    await busy(button, () => post("/api/library/found/hide", { path: button.dataset.path, hidden: false }));
+    drawHiddenFolders((await get("/api/settings")).hidden_folders);
+  },
   "show-sites": () => {
     const sites = (state.meta.supported_sources || []).flatMap((group) => group.sites);
     sites.sort((left, right) => left.name.localeCompare(right.name));

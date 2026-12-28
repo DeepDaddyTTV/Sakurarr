@@ -1,7 +1,7 @@
 // One series: its cover, its settings and its chapters in groups of 50.
 
 import { coverFor } from "./art.js";
-import { empty, esc, fileSize, get, icon, linkButton, notify, on, openDialog, pill, plural, post, shortDate, state, toolButton, webLink } from "./core.js";
+import { busy, empty, esc, fileSize, get, icon, linkButton, notify, on, openDialog, options, pill, plural, post, shortDate, state, toolButton, webLink } from "./core.js";
 import { chapterName, chapterStatus, chapterSubtitle, countLabel, deleteSeries, downloadMissing, findSeries, monitorButton, progressColor, publicationLabel, setMonitored, siteName, typeLabel } from "./shared.js";
 import { openEditor } from "./editor.js";
 import { currentParameter, isSplit, refresh, render } from "./main.js";
@@ -57,7 +57,7 @@ export const seriesPage = {
   body() {
     const series = current();
     if (!series) return `<div class="bd">${empty("Series not found", "It may have been deleted.", '<a class="btn p" href="#/">Back to the library</a>')}</div>`;
-    return `${hero(series)}<div class="bd">${problem(series)}${chapterGroups(series)}</div>`;
+    return `${hero(series)}<div class="bd">${problem(series)}${looseFiles(series)}${chapterGroups(series)}</div>`;
   },
 };
 
@@ -117,6 +117,12 @@ function readerLinks(series) {
 function problem(series) {
   if (!series.last_error) return "";
   return `<div class="alert">${icon("warn")}<div><strong>The last check failed</strong><p>${esc(series.last_error)}</p></div><button class="btn" type="button" data-click="series-edit">Change source</button></div>`;
+}
+
+function looseFiles(series) {
+  const count = series.loose_file_count;
+  if (!count) return "";
+  return `<div class="alert note">${icon("file", { size: 20 })}<div><strong>${count === 1 ? "1 file in this folder is" : `${count.toLocaleString("en-US")} files in this folder are`} not linked to a chapter</strong><p>Sakurarr could not tell which ${count === 1 ? "chapter it holds. It stays as it is" : "chapters they hold. They stay as they are"} until you choose.</p></div><button class="btn" type="button" data-click="files-match">Match files</button></div>`;
 }
 
 // ---------- chapters ----------
@@ -204,7 +210,7 @@ function chapterRow(series, chapter) {
   return `
     <tr data-key="${chapter.id}" class="${chapter.monitored || hasFile ? "" : "off"}">
       <td>${monitorButton("chapter-monitor", chapter.monitored, name.toLowerCase(), id)}</td>
-      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why">${esc(chapter.error)}</span>` : ""}</th>
+      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why${chapter.error.startsWith("Not in the folder") ? " calm" : ""}">${esc(chapter.error)}</span>` : ""}</th>
       <td class="wide n">${hasFile ? esc(shortDate(chapter.downloaded_at)) : ""}</td>
       <td class="wide n">${hasFile && chapter.page_count ? chapter.page_count : ""}</td>
       <td class="wide n">${hasFile ? fileSize(chapter.file_size_bytes) : ""}</td>
@@ -230,8 +236,96 @@ function openFiles(series) {
   openDialog({
     title: `${series.title}: ${plural(files.length, "file")}`,
     body: `<p class="sub">${esc(series.folder)}</p>${files.length ? `<table class="t"><thead><tr><th scope="col">File</th><th scope="col" class="wide">Pages</th><th scope="col">Size</th></tr></thead><tbody>${rows}</tbody></table>` : "<p>No files yet.</p>"}`,
+    footer: `<button class="btn" type="button" data-click="files-match">Files without a chapter</button><span class="sp"></span><button class="btn" type="button" data-click="close-dialog">Close</button>`,
   });
 }
+
+// ---------- files without a chapter ----------
+
+// Every chapter in every row would be slow in a folder with hundreds of loose files.
+const MOST_OPTIONS = 20_000;
+
+async function openMatchFiles(series) {
+  const { files } = await get(`/api/series/${series.id}/loose-files`);
+  document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
+  if (!files.length) {
+    openDialog({ title: `Match files: ${series.title}`, wide: false, body: "<p>Every CBZ file in this folder is linked to a chapter.</p>" });
+    return;
+  }
+  const sorted = [...files].sort((one, two) => one.left_alone - two.left_alone);
+  const withoutFile = chapters.filter((chapter) => ["pending", "failed", "skipped"].includes(chapter.status));
+  const withFile = files.length * chapters.length <= MOST_OPTIONS ? chapters.filter((chapter) => chapter.status === "downloaded") : [];
+  const dialog = openDialog({
+    title: `Match files: ${series.title}`,
+    name: "files-link",
+    body: `<p class="sub">Choose the chapter each file holds. Nothing is renamed or deleted.</p>
+      <table class="t found loose"><thead><tr><th class="tick"></th><th scope="col">File</th><th scope="col" class="chapter">Chapter</th></tr></thead><tbody>${sorted.map((file) => looseRow(series, file, withoutFile, withFile)).join("")}</tbody></table>`,
+    footer: `<span class="sp"></span><button class="btn" type="button" data-click="close-dialog">Cancel</button><button class="btn p" type="submit"></button>`,
+  });
+  countChosen(dialog.querySelector("form"));
+}
+
+function looseRow(series, file, withoutFile, withFile) {
+  const known = file.chapter_ids.map((id) => chapters.find((chapter) => chapter.id === id)).filter(Boolean);
+  const several = known.length > 1;
+  const numbers = known.map((chapter) => chapter.chapter_key);
+  const suggested = several ? `Chapters ${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}` : known[0] && chapterName(known[0]);
+  const isDamaged = !file.page_count;
+  const hold = file.left_alone || file.has_file || isDamaged;
+  const picked = hold ? "leave" : known.length ? `link:${file.chapter_ids.join(",")}` : "new";
+  const listed = (items) => options(items.map((chapter) => [`link:${chapter.id}`, chapterName(chapter)]), picked);
+  const note = isDamaged
+    ? "This file is damaged or has no pages, so it cannot be linked."
+    : file.left_alone
+      ? "You left this one alone."
+      : file.has_file
+        ? `${suggested} already has a file`
+        : several
+          ? `One file, ${known.length} chapters`
+          : known.length
+            ? "Found by the number in its name"
+            : `Not on ${series.source_url ? `${siteName(series.source_url)}’s` : "the chapter"} list. It is kept as an extra.`;
+  const choices = `${options([["leave", "Leave it alone"], ...(several ? [[`link:${file.chapter_ids.join(",")}`, suggested]] : []), ["new", `New chapter: ${file.new_name}`]], picked)}
+    ${withoutFile.length ? `<optgroup label="Chapters without a file">${listed(withoutFile)}</optgroup>` : ""}
+    ${withFile.length ? `<optgroup label="Replace the current file of">${listed(withFile)}</optgroup>` : ""}`;
+  return `<tr data-path="${esc(file.path)}" data-new-name="${esc(file.new_name)}"><td class="tick"><input type="checkbox" data-change="files-tick" aria-label="Link ${esc(file.name)}" ${hold ? "" : "checked"} ${isDamaged ? "disabled" : ""} /></td>
+    <th scope="row"><strong>${esc(file.name)}</strong><span class="path">${isDamaged ? "" : `${plural(file.page_count, "page")}, `}${esc(file.size_label)}</span></th>
+    <td class="chapter"><select data-change="files-pick" aria-label="Chapter for ${esc(file.name)}" ${isDamaged ? "disabled" : ""}>${choices}</select><span class="path">${esc(note)}</span></td></tr>`;
+}
+
+function chosenFiles(form) {
+  return [...form.querySelectorAll("tbody tr")]
+    .filter((row) => row.querySelector("[type=checkbox]").checked)
+    .map((row) => {
+      const [action, ids = ""] = row.querySelector("select").value.split(":");
+      return { path: row.dataset.path, action, chapter_ids: ids ? ids.split(",").map(Number) : [], name: action === "new" ? row.dataset.newName : "" };
+    });
+}
+
+function countChosen(form) {
+  const chosen = chosenFiles(form);
+  const linked = chosen.filter((item) => item.action !== "leave").length;
+  const button = form.querySelector("[type=submit]");
+  button.textContent = linked || !chosen.length ? `Link ${plural(linked, "file")}` : `Leave ${plural(chosen.length, "file")} alone`;
+  button.disabled = !chosen.length;
+}
+
+on("change", {
+  "files-tick": (element) => countChosen(element.form),
+  "files-pick": (element) => {
+    element.closest("tr").querySelector("[type=checkbox]").checked = true;
+    countChosen(element.form);
+  },
+});
+
+on("submit", {
+  "files-link": async (form, event) => {
+    const { linked } = await busy(event.submitter, () => post(`/api/series/${current().id}/loose-files`, { files: chosenFiles(form) }));
+    form.closest("dialog").close();
+    notify(linked ? `Linked files to ${plural(linked, "chapter")}.` : "Saved.", "success");
+    await refresh();
+  },
+});
 
 on("click", {
   "series-scan": async () => {
@@ -253,6 +347,7 @@ on("click", {
     await downloadMissing([current()]);
     await refresh();
   },
+  "files-match": (button) => busy(button, () => openMatchFiles(current())),
   "series-files": () => openFiles(current()),
   "series-edit": () => openEditor(current()),
   "series-delete": async () => {

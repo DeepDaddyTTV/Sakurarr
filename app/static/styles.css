@@ -94,6 +94,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .pad .row:first-of-type { margin-top: 0; }
 .head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 0 20px; }
+.two.even { grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); }
 .two.cards { gap: 20px; max-width: 1000px; align-items: start; }
 .cd { border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .pad { padding: 24px; }
@@ -364,6 +365,8 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .alert p, .health p { margin: 0; color: var(--mute); font-size: 13px; }
 .alert strong, .health strong { font-weight: 600; }
 .alert > svg, .health.error > svg { color: var(--red); }
+.alert.note { border-color: var(--amber); }
+.alert.note > svg { color: var(--amber); }
 .health { padding: 14px 0; border-top: 1px solid var(--line); }
 .health.warning > svg { color: var(--amber); }
 .good { display: flex; align-items: center; gap: 10px; margin: 8px 0 0; }
@@ -411,6 +414,38 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .entries .ckb:first-child { border-top: 0; }
 
 /* ---------- phones ---------- */
+
+/* ---------- folders found on disk ---------- */
+
+.tb.foot .ckb { margin: 0 8px 0 0; font-size: 13px; }
+.tb.foot > .btn.p { flex: none; border-radius: 8px; padding-inline: 16px; }
+.found { table-layout: fixed; }
+.tw > .found { min-width: 860px; }
+.found td, .found tbody th { vertical-align: middle; padding-block: 12px; }
+.found strong { font-weight: 500; overflow-wrap: anywhere; }
+.found .path { display: block; margin-top: 2px; color: var(--mute); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.found select { width: 100%; min-height: 36px; padding: 6px 34px 6px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg) var(--arrow) no-repeat right 12px center / 16px; font-size: 13px; }
+.found .btn { font-size: 13px; }
+.found .sub { margin: 0; }
+.found .tick { width: 44px; }
+.found .count { width: 84px; }
+.found th.match { width: 31%; }
+.found th.have { width: 16%; }
+.found th.monitor { width: 184px; }
+.found .bar + .path { margin-top: 6px; }
+.importing th { width: 26%; }
+.importing .state { width: 150px; }
+.loose th.chapter { width: 46%; }
+.matchcell { display: flex; align-items: center; gap: 12px; }
+.matchcell > div { flex: 1; min-width: 0; }
+.thumb { display: flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 51px; border: 1px solid var(--line); border-radius: 6px; background: var(--on); color: var(--mute); object-fit: cover; }
+.cand { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.cand.on { border-color: var(--acc); }
+.cand > div { flex: 1; min-width: 0; }
+.cand strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.cand .sub { display: block; margin: 0; }
+#hiddenFolders:not(:empty) { margin-top: 20px; }
+@media (max-width: 1000px) { .tb :is(button, strong) .wide { display: none; } }
 
 @media (max-width: 768px) {
   .wide { display: none !important; }
@@ -471,6 +506,26 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .notice { left: 14px; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); max-width: none; }
   .result { gap: 14px; padding: 14px; }
   .result img, .result .noart { width: 72px; height: 108px; }
+  .cand { flex-wrap: wrap; }
+  .cand > div { flex-basis: 60%; }
+  .cand > .btn { flex: 1 0 100%; }
+  .tb.foot:has(.ckb) { flex-wrap: wrap; justify-content: space-between; }
+  .tb.foot .ckb { order: -1; flex: 1 0 100%; flex-direction: row; justify-content: flex-start; height: 40px; padding-inline: 4px; }
+  /* Each folder or file becomes a card. */
+  .tw > .found { min-width: 0; }
+  .found:not(.importing), .found:not(.importing) tbody, .importing, .importing tbody { display: block; }
+  .found thead { display: none; }
+  .found tbody tr { position: relative; display: block; padding: 14px; border-bottom: 1px solid var(--line); }
+  .found:not(.importing) tbody tr { margin-bottom: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  .found tbody :is(td, th) { display: block; width: auto; padding: 0; border: 0; }
+  .found tbody .tick { position: absolute; left: 4px; top: 4px; }
+  .found tbody .tick input { width: 20px; height: 20px; margin: 12px; }
+  .found tbody .tick + th { min-height: 32px; padding-left: 38px; }
+  .found tbody .count { margin: 2px 0 0 38px; font-size: 12px; text-align: left; }
+  .found tbody :is(.match, .have, .monitor, .chapter, .state, .detail) { margin-top: 12px; }
+  .found tbody .have:has(.none), .found tbody .match:empty, .found tbody .monitor:has(select:disabled) { display: none; }
+  .found tbody .monitor:has(select)::before { content: "Monitor"; display: block; margin-bottom: 6px; font-size: 13px; }
+  .found select { min-height: 44px; font-size: 16px; }
   .alert { flex-wrap: wrap; }
 }
 

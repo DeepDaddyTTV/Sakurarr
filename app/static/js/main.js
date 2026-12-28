@@ -94,6 +94,7 @@ export function render() {
 const countBadge = (count, color, words) => (count ? `<span class="bdg ${color}" title="${words}">${count.toLocaleString("en-US")}</span>` : "");
 const wantedBadge = () => countBadge(state.status.wanted, "red", "Missing chapters");
 const queueBadge = () => countBadge(state.status.queue, "purple", "Chapters in the queue");
+const foundBadge = () => countBadge(state.status.found, "amber", "Folders not in your library");
 const healthBadge = () => countBadge(state.status.health, state.status.health_level === "error" ? "red" : "amber", "Problems");
 
 function menu() {
@@ -103,8 +104,8 @@ function menu() {
   const inMedia = ["", "series", "add", "import"].includes(name);
   return `
     <span class="g">Media</span>
-    ${link("", "series", "Series")}
-    ${inMedia ? link("add", "", "Add new", "", true) + link("import", "", "Library import", "", true) : ""}
+    ${link("", "series", "Series", inMedia ? "" : foundBadge())}
+    ${inMedia ? link("add", "", "Add new", "", true) + link("import", "", "Library import", foundBadge(), true) : ""}
     ${link("wanted", "warn", "Wanted", wantedBadge())}
     <span class="g">Activity</span>
     ${link("queue", "download", "Queue", queueBadge())}
@@ -133,7 +134,7 @@ function tabs(withHistory) {
   const tab = (target, iconName, label, badge = "", names = [target]) =>
     `<a class="b${names.includes(name) ? " on" : ""}" href="#/${target}" ${names.includes(name) ? 'aria-current="page"' : ""}>${icon(iconName, { size: 22 })}<span>${label}</span>${badge}</a>`;
   const history = tab("history", "history", "History");
-  const rest = `${withHistory ? "" : history}<hr />${tab("import", "folder", "Library import")}${tab("settings", "settings", "Settings")}${tab("system", "system", "System", healthBadge())}`;
+  const rest = `${withHistory ? "" : history}<hr />${tab("import", "folder", "Library import", foundBadge())}${tab("settings", "settings", "Settings")}${tab("system", "system", "System", healthBadge())}`;
   const logOut = state.status.login_enabled
     ? `<form method="post" action="/logout"><button type="submit">${icon("logout", { size: 22 })}<span>Log out</span></button></form>`
     : "";
