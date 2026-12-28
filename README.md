@@ -6,6 +6,8 @@ A Docker container that monitors supported public manga and manhwa series pages,
 
 Use it only for content you are allowed to archive. The app does not bypass logins, paywalls, DRM, or access controls; it only reads public pages you provide and spaces requests out with a configurable delay.
 
+The [wiki](https://deepdaddyttv.github.io/Sakurarr/) has guides for installing, using and fixing Sakurarr.
+
 ## Docker Compose
 
 Use this compose file as a starting point:
