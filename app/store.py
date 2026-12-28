@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -23,6 +23,7 @@ MAX_STORED_EVENTS = 10_000
 EVENT_PRUNE_INTERVAL = 250
 REMOVED_FROM_QUEUE = "Removed from the queue."
 FILE_GONE = "The file is no longer on disk."
+NOT_IMPORTED = "Not in the folder when the series was imported."
 SERIES_COUNTS = """
     COUNT(c.id) AS chapter_count,
     SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
@@ -33,7 +34,8 @@ SERIES_COUNTS = """
     SUM(CASE WHEN c.status = 'downloaded' OR c.monitored = 1 THEN 1 ELSE 0 END) AS wanted_count,
     SUM(CASE WHEN c.status IN ('failed', 'skipped') AND c.monitored = 1 THEN 1 ELSE 0 END) AS missing_count,
     SUM(COALESCE(c.file_size, 0)) AS size_bytes,
-    MAX(c.downloaded_at) AS last_downloaded_at
+    MAX(c.downloaded_at) AS last_downloaded_at,
+    (SELECT COUNT(*) FROM loose_files f WHERE f.series_id = s.id AND f.left_alone = 0) AS loose_file_count
 """
 # Which messages each history filter leaves out or keeps.
 EVENT_FILTERS = {
@@ -41,6 +43,10 @@ EVENT_FILTERS = {
     " AND e.message NOT LIKE 'Added % chapter(s) available only from backup%'",
     "downloads": "e.message LIKE 'Packaged %'",
     "errors": "e.level IN ('error', 'warning')",
+    "folders": "(e.message LIKE 'New folder found%' OR e.message LIKE '% new folders found.%'"
+    " OR e.message LIKE 'Linked %' OR e.message LIKE '% renamed. %' OR e.message LIKE '%listed as missing.'"
+    " OR e.message LIKE '% gone: %' OR e.message LIKE '%drive may be offline%'"
+    " OR e.message LIKE '%not linked to a chapter%' OR e.message LIKE 'Imported %')",
     "all": "1 = 1",
 }
 
@@ -200,6 +206,30 @@ class Store:
                     created_at TEXT NOT NULL
                 );
 
+                -- CBZ files in a series' folder that belong to no chapter.
+                CREATE TABLE IF NOT EXISTS loose_files (
+                    path TEXT PRIMARY KEY,
+                    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+                    size INTEGER NOT NULL,
+                    modified_at REAL NOT NULL,
+                    page_count INTEGER NOT NULL,
+                    info TEXT NOT NULL,
+                    left_alone INTEGER NOT NULL DEFAULT 0
+                );
+
+                -- Folders with CBZ files that are not in the library.
+                CREATE TABLE IF NOT EXISTS found_folders (
+                    path TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    file_count INTEGER NOT NULL,
+                    numbers TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'searching',
+                    match TEXT,
+                    candidates TEXT NOT NULL DEFAULT '[]',
+                    searched_at TEXT,
+                    hidden INTEGER NOT NULL DEFAULT 0
+                );
+
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -242,6 +272,7 @@ class Store:
                 ("idx_chapters_status", "chapters(status)"),
                 ("idx_events_series", "events(series_id)"),
                 ("idx_events_chapter", "events(chapter_id)"),
+                ("idx_loose_files_series", "loose_files(series_id)"),
             ):
                 self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {target}")
             self._prune_events()
@@ -689,6 +720,135 @@ class Store:
         wanted = cbz_path.casefold()
         return [int(row["id"]) for row in rows if str(row["cbz_path"]).casefold() == wanted]
 
+    def recorded_paths(self) -> set[str]:
+        """Every path a chapter points at, in one letter case for shared Windows folders."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT cbz_path FROM chapters WHERE cbz_path IS NOT NULL AND cbz_path != ''"
+            ).fetchall()
+        return {str(row[0]).casefold() for row in rows}
+
+    # ---------- files without a chapter ----------
+
+    def list_loose_files(self, series_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM loose_files WHERE series_id = ? ORDER BY path COLLATE NOCASE", (series_id,)
+            ).fetchall()
+        return [{**dict(row), "info": json.loads(row["info"]), "left_alone": bool(row["left_alone"])} for row in rows]
+
+    def save_loose_files(self, series_id: int, files: list[dict[str, Any]]) -> None:
+        """Replace what is known about a series' loose files, keeping the ones left alone."""
+        with self._lock, self._conn:
+            recorded = self.recorded_paths()
+            left_alone = {
+                str(row[0])
+                for row in self._conn.execute(
+                    "SELECT path FROM loose_files WHERE series_id = ? AND left_alone = 1", (series_id,)
+                )
+            }
+            self._conn.execute("DELETE FROM loose_files WHERE series_id = ?", (series_id,))
+            if not self._row_exists("series", series_id):
+                return
+            self._conn.executemany(
+                """
+                INSERT OR REPLACE INTO loose_files (path, series_id, size, modified_at, page_count, info, left_alone)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        item["path"],
+                        series_id,
+                        item["size"],
+                        item["modified_at"],
+                        item["page_count"],
+                        json.dumps(item["info"]),
+                        1 if item["path"] in left_alone else 0,
+                    )
+                    for item in files
+                    if str(item["path"]).casefold() not in recorded
+                ],
+            )
+
+    def leave_loose_files(self, series_id: int, paths: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE loose_files SET left_alone = 1 WHERE series_id = ? AND path = ?",
+                [(series_id, path) for path in paths],
+            )
+
+    # ---------- folders that are not in the library ----------
+
+    def list_found_folders(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM found_folders ORDER BY title COLLATE NOCASE, path").fetchall()
+        return [self._found_folder(row) for row in rows]
+
+    def count_found_folders(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM found_folders WHERE hidden = 0").fetchone()[0])
+
+    def get_found_folder(self, path: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM found_folders WHERE path = ?", (path,)).fetchone()
+        return self._found_folder(row) if row else None
+
+    def _found_folder(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            **dict(row),
+            "numbers": json.loads(row["numbers"]),
+            "match": json.loads(row["match"]) if row["match"] else None,
+            "candidates": json.loads(row["candidates"]),
+            "hidden": bool(row["hidden"]),
+        }
+
+    def save_found_folder(self, path: str, title: str, file_count: int, numbers: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO found_folders (path, title, file_count, numbers) VALUES (?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET file_count = excluded.file_count, numbers = excluded.numbers
+                """,
+                (path, title, file_count, json.dumps(numbers)),
+            )
+
+    def set_found_match(
+        self, path: str, state: str, match: dict[str, Any] | None, candidates: list[dict[str, Any]] | None = None
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE found_folders
+                SET state = ?, match = ?, candidates = COALESCE(?, candidates), searched_at = ?
+                WHERE path = ?
+                """,
+                (
+                    state,
+                    json.dumps(match) if match else None,
+                    None if candidates is None else json.dumps(candidates),
+                    utc_now(),
+                    path,
+                ),
+            )
+
+    def set_found_candidates(self, path: str, candidates: list[dict[str, Any]]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE found_folders SET candidates = ? WHERE path = ?", (json.dumps(candidates), path)
+            )
+
+    def hide_found_folder(self, path: str, hidden: bool) -> bool:
+        with self._lock, self._conn:
+            return bool(
+                self._conn.execute(
+                    "UPDATE found_folders SET hidden = ? WHERE path = ?", (1 if hidden else 0, path)
+                ).rowcount
+            )
+
+    def forget_found_folders(self, paths: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.executemany("DELETE FROM found_folders WHERE path = ?", [(path,) for path in paths])
+
     def downloaded_files(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -699,7 +859,28 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def mark_files_gone(self, series_id: int, files: list[dict[str, Any]]) -> int:
+    def leave_out_missing(self, series_id: int) -> int:
+        """Keep a scan from downloading the chapters an imported folder did not have."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE chapters SET error = ?
+                WHERE series_id = ? AND monitored = 1 AND status = 'skipped' AND error IS NULL
+                """,
+                (NOT_IMPORTED, series_id),
+            )
+            if cur.rowcount:
+                self._touch_chapters(series_id)
+            return int(cur.rowcount)
+
+    def monitor_downloaded(self, series_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE chapters SET monitored = 1 WHERE series_id = ? AND status = 'downloaded'", (series_id,)
+            )
+            self._touch_chapters(series_id)
+
+    def mark_files_gone(self, series_id: int, files: list[dict[str, Any]], *, stop_monitoring: bool = False) -> int:
         """Show chapters as missing. The reason keeps a scan from downloading them unasked."""
         changed = 0
         with self._lock, self._conn:
@@ -708,10 +889,11 @@ class Store:
                     """
                     UPDATE chapters
                     SET status = 'skipped', error = ?, cbz_path = NULL, file_size = NULL,
-                        page_count = 0, downloaded_at = NULL
+                        page_count = 0, downloaded_at = NULL,
+                        monitored = CASE WHEN ? THEN 0 ELSE monitored END
                     WHERE id = ? AND series_id = ? AND status = 'downloaded' AND downloaded_at IS ?
                     """,
-                    (FILE_GONE, item["id"], series_id, item["downloaded_at"]),
+                    (FILE_GONE, 1 if stop_monitoring else 0, item["id"], series_id, item["downloaded_at"]),
                 ).rowcount
             if changed:
                 self._touch_chapters(series_id)
@@ -930,10 +1112,10 @@ class Store:
                 cur = self._conn.execute(
                     """
                     UPDATE chapters
-                    SET monitored = ?, error = CASE WHEN error = ? THEN NULL ELSE error END
+                    SET monitored = ?, error = CASE WHEN error IN (?, ?) THEN NULL ELSE error END
                     WHERE id = ? AND monitored != ?
                     """,
-                    (1 if monitored else 0, REMOVED_FROM_QUEUE, chapter_id, 1 if monitored else 0),
+                    (1 if monitored else 0, REMOVED_FROM_QUEUE, NOT_IMPORTED, chapter_id, 1 if monitored else 0),
                 )
                 if cur.rowcount:
                     changed += 1
@@ -947,10 +1129,10 @@ class Store:
                 self._conn.execute(
                     """
                     UPDATE chapters
-                    SET monitored = 1, error = CASE WHEN error = ? THEN NULL ELSE error END
+                    SET monitored = 1, error = CASE WHEN error IN (?, ?) THEN NULL ELSE error END
                     WHERE series_id = ?
                     """,
-                    (REMOVED_FROM_QUEUE, series_id),
+                    (REMOVED_FROM_QUEUE, NOT_IMPORTED, series_id),
                 )
             elif choice == "new":
                 self._conn.execute(
@@ -1004,8 +1186,8 @@ class Store:
             ).fetchall()
         return {int(row[0]): int(row[1]) for row in rows}
 
-    def library_counts(self) -> dict[str, int]:
-        """Numbers for the menu badges."""
+    def library_counts(self, being_read: int = 0) -> dict[str, int]:
+        """Numbers for the menu badges. Nothing is missing yet from a series whose files are being read."""
         with self._lock:
             row = self._conn.execute(
                 """
@@ -1013,7 +1195,9 @@ class Store:
                     COALESCE(SUM(monitored = 1 AND status IN ('failed', 'skipped')), 0) AS wanted,
                     COALESCE(SUM(status IN ('pending', 'downloading')), 0) AS queue
                 FROM chapters
-                """
+                WHERE series_id != ?
+                """,
+                (being_read,),
             ).fetchone()
         return {"wanted": int(row["wanted"]), "queue": int(row["queue"])}
 
@@ -1096,6 +1280,17 @@ class Store:
                 """,
                 (key, value),
             )
+
+    def add_event_once(self, series_id: int | None, level: str, message: str) -> None:
+        """Add an event unless the same one was added in the last day."""
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM events WHERE series_id IS ? AND message = ? AND created_at > ?",
+                (series_id, message, since),
+            ).fetchone()
+        if row is None:
+            self.add_event(series_id, None, level, message)
 
     def add_event(
         self,

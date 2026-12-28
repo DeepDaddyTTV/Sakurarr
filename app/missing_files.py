@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .library_folders import chapter_range
 from .store import canonical_chapter_key
 
 # A drive that is offline shows an empty folder, and new downloads can land in it. Only a
@@ -56,7 +57,9 @@ def overwritten_ids(files: list[dict[str, Any]]) -> set[int]:
     for sharing in by_path.values():
         last = max(sharing, key=lambda item: (str(item["downloaded_at"] or ""), item["id"]))
         number = canonical_chapter_key(last["chapter_key"])
-        others = [item for item in sharing if canonical_chapter_key(item["chapter_key"]) != number]
+        # A file called "237-238" holds both, and a person linked it to both.
+        together = {number, *chapter_range(Path(str(last["cbz_path"])).name)}
+        others = [item for item in sharing if canonical_chapter_key(item["chapter_key"]) not in together]
         if others and is_on_disk(Path(str(last["cbz_path"]))) is False:
             others = sharing
         overwritten.update(int(item["id"]) for item in others)

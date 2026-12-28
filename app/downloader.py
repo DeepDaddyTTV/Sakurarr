@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
-import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,29 @@ from .canonical_identity import (
     comic_info,
     comic_volume_and_number,
 )
+from .library_folders import (
+    PAGE_SUFFIXES,
+    FileInfo,
+    chapters_in_names,
+    local_chapters,
+    name_chapters,
+    number_disagrees,
+    read_comic,
+)
 from .missing_files import find_missing, is_on_disk
 from .store import FILE_GONE, Store, canonical_chapter_key
 
-PAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+ReadProgress = Callable[[int, int], None]
+
+
+@dataclass
+class FolderFiles:
+    """What the files in a series folder that no chapter points at turned out to be."""
+
+    links: list[dict[str, Any]] = field(default_factory=list)
+    new_chapters: list[dict[str, Any]] = field(default_factory=list)
+    # Nothing when the folder could not be read, so that earlier findings stay.
+    loose: list[dict[str, Any]] | None = None
 
 
 class DownloadCancelled(Exception):
@@ -71,6 +91,7 @@ class MangaDownloader:
         force_download: bool = True,
         requeue_keys: set[str] | None = None,
         queue_found: bool | None = None,
+        on_read: ReadProgress | None = None,
     ) -> None:
         """Scan a series and queue the monitored chapters it is missing.
 
@@ -81,7 +102,7 @@ class MangaDownloader:
         if not series:
             return
         if series.get("local_only") or not str(series.get("source_url") or "").strip():
-            await self.check_files(series_id)
+            await self.check_files(series_id, on_read=on_read)
             self.store.add_event(series_id, None, "warning", "Scan skipped: this series has no source URL configured.")
             return
         self.store.record_check_start(series_id)
@@ -107,7 +128,7 @@ class MangaDownloader:
                 monitor_new=monitor_new,
                 retry_failed=queue_found is not False,
             )
-            await self.check_files(series_id, chapters if complete else None)
+            await self.check_files(series_id, chapters if complete else None, on_read=on_read)
             if not self._is_current(series_id, generation):
                 return
             if should_queue:
@@ -155,9 +176,16 @@ class MangaDownloader:
             message = str(exc) or type(exc).__name__
             self.store.record_check_finish(series_id, message)
             self.store.add_event(series_id, None, "error", f"Check failed: {message}")
-            await self.check_files(series_id)
+            if self.store.list_chapters(series_id):
+                await self.check_files(series_id)
 
-    async def check_files(self, series_id: int, listed: list[dict[str, object]] | None = None) -> None:
+    async def check_files(
+        self,
+        series_id: int,
+        listed: list[dict[str, object]] | None = None,
+        *,
+        on_read: ReadProgress | None = None,
+    ) -> None:
         """Make a series' chapters match the files on disk and, if given, its sources' list.
 
         ``listed`` is the complete chapter list of the sources. Wanted chapters that are
@@ -181,17 +209,42 @@ class MangaDownloader:
                 or (chapter["status"] in {"pending", "failed", "skipped"} and not chapter["cbz_path"])
             )
         ]
-        found = await asyncio.to_thread(self._find_renamed_files, series_id, without_file)
+        # During an import every file is linked, whatever the setting says about later ones.
+        by_number = on_read is not None or self.store.get_setting("new_file_action") != "list"
+        found = await asyncio.to_thread(self._read_folder, series_id, without_file, by_number, on_read)
         if generation != self._library_generation:
             return
-        linked = self.store.link_files(series_id, found)
-        if linked:
-            files_found = "1 file" if linked == 1 else f"{linked:,} files"
-            self.store.add_event(series_id, None, "info", f"Found {files_found} on disk for chapters that had none.")
-        found_ids = {item["id"] for item in found}
+        if found.new_chapters:
+            found.links += self._add_local_chapters(series_id, found.new_chapters)
+        self.store.link_files(series_id, found.links)
+        before = {int(chapter["id"]): chapter for chapter in without_file}
+        renamed = [item for item in found.links if int(item["id"]) in not_found_ids]
+        linked = [item for item in found.links if int(item["id"]) not in not_found_ids]
+        if renamed:
+            files_renamed = "1 file was" if len(renamed) == 1 else f"{len(renamed):,} files were"
+            names = name_chapters(before[item["id"]]["chapter_key"] for item in renamed)
+            still = "still has its file" if len(renamed) == 1 else "still have their files"
+            self.store.add_event(
+                series_id, None, "info", f"{files_renamed} renamed. {names[0].upper()}{names[1:]} {still}."
+            )
+        if linked and on_read is None:
+            new_files = "1 new file" if len(linked) == 1 else f"{len(linked):,} new files"
+            self.store.add_event(
+                series_id, None, "info", f"Linked {new_files}: {name_chapters(item['chapter_key'] for item in linked)}."
+            )
+        if found.loose is not None:
+            known = {item["path"] for item in self.store.list_loose_files(series_id)}
+            self.store.save_loose_files(series_id, found.loose)
+            fresh = [item for item in found.loose if item["path"] not in known]
+            if fresh:
+                files_left = "1 new file is" if len(fresh) == 1 else f"{len(fresh):,} new files are"
+                self.store.add_event(series_id, None, "info", f"{files_left} not linked to a chapter.")
+        found_ids = {item["id"] for item in found.links}
         gone = [item for item in gone if int(item["id"]) not in found_ids]
         unsure = [item for item in unsure if int(item["id"]) not in found_ids]
-        count = self.store.mark_files_gone(series_id, gone) if gone else 0
+        stop_monitoring = self.store.get_setting("missing_file_action") == "unmonitor"
+        if gone:
+            self.store.mark_files_gone(series_id, gone, stop_monitoring=stop_monitoring)
 
         removed = 0
         if numbers is not None:
@@ -207,12 +260,12 @@ class MangaDownloader:
                 return
             removed = self.store.remove_unlisted(series_id, unlisted)
             removed_ids = {int(chapter["id"]) for chapter in unlisted}
-            count -= sum(int(item["id"]) in removed_ids for item in gone)
-        if count > 0:
-            chapters = "1 chapter is" if count == 1 else f"{count:,} chapters are"
-            self.store.add_event(
-                series_id, None, "warning", f"{chapters} no longer on disk and now listed as missing."
-            )
+            gone = [item for item in gone if int(item["id"]) not in removed_ids]
+        if gone:
+            files_gone, it_is = ("1 file is", "It is") if len(gone) == 1 else (f"{len(gone):,} files are", "They are")
+            outcome = "no longer monitored" if stop_monitoring else "now listed as missing"
+            names = name_chapters(item["chapter_key"] for item in gone)
+            self.store.add_event(series_id, None, "warning", f"{files_gone} gone: {names}. {it_is} {outcome}.")
         if removed:
             chapters = "1 chapter" if removed == 1 else f"{removed:,} chapters"
             self.store.add_event(
@@ -223,56 +276,165 @@ class MangaDownloader:
             )
         if unsure:
             not_found = "1 file was" if len(unsure) == 1 else f"{len(unsure):,} files were"
-            self.store.add_event(
+            self.store.add_event_once(
                 series_id,
-                None,
                 "warning",
                 f"{not_found} not found, but the drive may be offline, so nothing was changed. "
                 f"Check {Path(str(unsure[0]['cbz_path'])).parent}.",
             )
 
-    def _find_renamed_files(
-        self, series_id: int, chapters: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """Look in the series folder for lost chapters under the name a download would get now."""
+    def _read_folder(
+        self,
+        series_id: int,
+        chapters: list[dict[str, Any]],
+        by_number: bool,
+        on_read: ReadProgress | None = None,
+    ) -> FolderFiles:
+        """Find files for chapters that have none, and note the files that belong to no chapter.
+
+        A file is known by the name a download would get now, or else by the chapter
+        number in its name. Each file is opened once and remembered until it changes.
+        """
         series = self.store.get_series(series_id)
         if not series:
-            return []
+            return FolderFiles()
         try:
-            series = self.identities.resolve(series, self.library_roots)
-            folder = self._series_folder(series)
+            named_series = self.identities.resolve(series, self.library_roots)
+            folder = self.series_folder(series)
+            recorded = self.store.recorded_paths()
+            files = {
+                item.name: item
+                for item in folder.iterdir()
+                if item.suffix.lower() == ".cbz"
+                and not item.name.startswith(".")
+                and str(item).casefold() not in recorded
+                and not item.is_symlink()
+            }
         except (OSError, ValueError):
-            return []
+            return FolderFiles()
+        # Files of several series are mixed in a shared folder, so a number alone proves nothing.
+        shared = self.folder_is_shared(series_id, folder)
         template = str(series.get("naming_format") or self.store.get_default_naming_format())
-        try:
-            names = {item.name for item in folder.iterdir()}
-        except OSError:
-            return []
-        found: list[dict[str, Any]] = []
-        used: set[Path] = set()
-        for chapter in chapters:
-            named = canonical_chapter(series, chapter)
-            path = folder / render_naming_template(series, named, template, 0)
-            if path.name not in names or path in used or self.store.chapter_file_owners(str(path)):
+        titles = [series["title"], named_series["title"], folder.name]
+        renames = {
+            render_naming_template(named_series, canonical_chapter(named_series, chapter), template, 0): chapter
+            for chapter in reversed(chapters)
+        }
+
+        result = FolderFiles()
+        remembered = {item["path"]: item for item in self.store.list_loose_files(series_id)}
+        to_read = set(files) if not shared else set(files) & set(renames)
+        contents: dict[str, dict[str, Any]] = {}
+        for done, name in enumerate(sorted(to_read, key=str.casefold)):
+            if on_read:
+                on_read(done, len(to_read))
+            try:
+                details = files[name].stat()
+            except OSError:
                 continue
-            pages = count_pages(path)
-            if not pages or holds_another_chapter(path, series, named):
+            known = remembered.get(str(files[name]))
+            if known and (known["size"], known["modified_at"]) == (details.st_size, details.st_mtime):
+                info = FileInfo(**known["info"])
+            else:
+                info = read_comic(files[name])
+            contents[name] = {
+                "path": str(files[name]),
+                "size": details.st_size,
+                "modified_at": details.st_mtime,
+                "page_count": info.pages,
+                "info": vars(info),
+            }
+        if on_read:
+            on_read(len(to_read), len(to_read))
+
+        def link(name: str, chapter: dict[str, Any]) -> None:
+            file = contents.pop(name)
+            result.links.append(describe_link(file, chapter))
+
+        waiting = {int(chapter["id"]): chapter for chapter in chapters}
+        for name, chapter in renames.items():
+            if name not in contents or not contents[name]["page_count"]:
                 continue
-            used.add(path)
-            details = path.stat()
-            saved_at = datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(timespec="seconds")
-            found.append(
-                {
-                    "id": int(chapter["id"]),
-                    "path": str(path),
-                    "size": details.st_size,
-                    "pages": pages,
-                    "saved_at": saved_at,
-                    "was_status": chapter["status"],
-                    "was_saved_at": chapter["downloaded_at"],
-                }
-            )
-        return found
+            if not names_another_chapter(
+                FileInfo(**contents[name]["info"]), named_series, canonical_chapter(named_series, chapter)
+            ):
+                link(name, waiting.pop(int(chapter["id"])))
+        if shared:
+            return result
+
+        if by_number:
+            known_keys = [chapter["chapter_key"] for chapter in self.store.list_chapters(series_id)]
+            by_chapter = chapters_in_names(contents, titles, known_keys)
+            for chapter in waiting.values():
+                key = canonical_chapter_key(chapter["chapter_key"])
+                for name in by_chapter.get(key, []):
+                    if fits_chapter(contents[name], key):
+                        link(name, chapter)
+                        break
+            if series.get("local_only"):
+                readable = [name for name, file in contents.items() if file["page_count"]]
+                for chapter in local_chapters(readable, titles, known_keys):
+                    if fits_chapter(contents[chapter["name"]], chapter["chapter_key"]):
+                        result.new_chapters.append({**chapter, "file": contents.pop(chapter["name"])})
+        result.loose = list(contents.values())
+        return result
+
+    def folder_is_shared(self, series_id: int, folder: Path) -> bool:
+        if folder in self.library_roots:
+            return True
+        for other in self.store.list_series():
+            if int(other["id"]) == series_id:
+                continue
+            try:
+                if self.series_folder(other) == folder:
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def _add_local_chapters(self, series_id: int, chapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """List the files of a series without a source as its chapters."""
+        created = self.store.upsert_chapters(series_id, chapters, "skipped", monitor_new=True)
+        files = {chapter["url"]: chapter["file"] for chapter in chapters}
+        return [
+            describe_link(files[chapter["source_url"]], chapter) for chapter in created if chapter["source_url"] in files
+        ]
+
+    def match_files(self, series_id: int, choices: list[tuple[str, list[int], str]]) -> int:
+        """Link files to the chapters a person chose: (path, chapter ids, name of a new chapter)."""
+        loose = {item["path"]: item for item in self.store.list_loose_files(series_id)}
+        chapters = {int(chapter["id"]): chapter for chapter in self.store.list_chapters(series_id)}
+        picked: set[int] = set()
+        for path, chapter_ids, _ in choices:
+            if path not in loose or not loose[path]["page_count"] or not set(chapter_ids) <= set(chapters):
+                raise ValueError("The files in this folder have changed. Look at the list again first.")
+            if picked & set(chapter_ids):
+                raise ValueError("Two files are set to the same chapter. Choose one file for each chapter.")
+            if any(chapters[chapter_id]["status"] == "downloading" for chapter_id in chapter_ids):
+                raise ValueError("One of these chapters is being downloaded. Try again when it is done.")
+            picked.update(chapter_ids)
+        links: list[dict[str, Any]] = []
+        added: list[dict[str, Any]] = []
+        for path, chapter_ids, new_name in choices:
+            links += [describe_link(loose[path], chapters[chapter_id]) for chapter_id in chapter_ids]
+            if not chapter_ids:
+                name = " ".join(new_name.split()) or Path(path).stem
+                key, sort_key = scraper.parse_chapter_key(name, name)
+                chapter = {"url": f"local://{Path(path).name}", "chapter_key": key, "sort_key": sort_key, "title": name}
+                created = self.store.upsert_chapters(series_id, [chapter], "skipped", monitor_new=True)
+                if not created:
+                    self.store.remove_unlisted(series_id, added)
+                    raise ValueError(f"This series already has a chapter called {name}. Choose that one instead.")
+                added += created
+                links.append(describe_link(loose[path], created[0]))
+        linked = self.store.link_files(series_id, links)
+        self.store.save_loose_files(series_id, list(loose.values()))
+        if linked:
+            count = len({item["path"] for item in links})
+            files = "1 file" if count == 1 else f"{count:,} files"
+            names = name_chapters(item["chapter_key"] for item in links)
+            self.store.add_event(series_id, None, "info", f"Linked {files} by hand: {names}.")
+        return linked
 
     async def find_old_files(self, series_id: int) -> list[Path]:
         """List comics in the series folder whose chapter is not on the sources' own list."""
@@ -282,7 +444,7 @@ class MangaDownloader:
         _, chapters, _, complete = await self._discover_series_chapters(series)
         if not complete:
             raise ValueError("Not every source answered, so the old files are not known. Try again later.")
-        folder = self._series_folder(self.identities.resolve(series, self.library_roots))
+        folder = self.series_folder(self.identities.resolve(series, self.library_roots))
         found = await asyncio.to_thread(self._old_files_in, folder, series, chapters)
         self._old_files[series_id] = found
         return sorted(found)
@@ -304,15 +466,21 @@ class MangaDownloader:
             ).casefold()
             for chapter in chapters
         }
-        records = {str(item["cbz_path"]): item for item in self.store.downloaded_files()}
+        records: dict[str, list[dict[str, Any]]] = {}
+        for item in self.store.downloaded_files():
+            records.setdefault(str(item["cbz_path"]), []).append(item)
         found: set[Path] = set()
         for path in folder.iterdir():
             if path.suffix.lower() != ".cbz" or path.is_symlink() or not path.is_file():
                 continue
-            record = records.get(str(path))
-            if record:
-                same_series = int(record["series_id"]) == int(series["id"])
-                if same_series and canonical_chapter_key(record["chapter_key"]) not in numbers:
+            held = records.get(str(path))
+            if held:
+                # One file can hold two chapters. It is old only when neither is listed.
+                if all(
+                    int(record["series_id"]) == int(series["id"])
+                    and canonical_chapter_key(record["chapter_key"]) not in numbers
+                    for record in held
+                ):
                     found.add(path)
                 continue
             number, _ = scraper.parse_chapter_key(path.stem, path.stem)
@@ -711,7 +879,7 @@ class MangaDownloader:
         *,
         page_count: int,
     ) -> Path:
-        folder = self._series_folder(series)
+        folder = self.series_folder(series)
         template = str(series.get("naming_format") or self.store.get_default_naming_format())
         file_name = render_naming_template(series, chapter, template, page_count)
         destination = folder / file_name
@@ -728,7 +896,7 @@ class MangaDownloader:
             f"{file_name} already belongs to another chapter. Add the chapter number to the naming format."
         )
 
-    def _series_folder(self, series: dict[str, Any]) -> Path:
+    def series_folder(self, series: dict[str, Any]) -> Path:
         return resolve_library_folder(
             self.library_roots or [self.primary_library_dir],
             str(series.get("folder") or ""),
@@ -763,27 +931,36 @@ def site_host(url: object) -> str:
     return (urlparse(str(url)).hostname or "").removeprefix("www.")
 
 
-def count_pages(path: Path) -> int:
-    """Count a comic's pages. A file that is missing or damaged has none."""
-    try:
-        with zipfile.ZipFile(path) as archive:
-            return sum(Path(name).suffix.lower() in PAGE_SUFFIXES for name in archive.namelist())
-    except (OSError, zipfile.BadZipFile):
-        return 0
+def describe_link(file: dict[str, Any], chapter: dict[str, Any]) -> dict[str, Any]:
+    """What the store needs to point a chapter at a file, as long as the chapter has not changed."""
+    saved_at = datetime.fromtimestamp(file["modified_at"], timezone.utc).isoformat(timespec="seconds")
+    return {
+        "id": int(chapter["id"]),
+        "chapter_key": chapter["chapter_key"],
+        "path": file["path"],
+        "size": file["size"],
+        "pages": file["page_count"],
+        "saved_at": saved_at,
+        "was_status": chapter["status"],
+        "was_saved_at": chapter["downloaded_at"],
+    }
+
+
+def fits_chapter(file: dict[str, Any], chapter_key: str) -> bool:
+    """Tell whether a readable file's own metadata agrees with the number in its name."""
+    return bool(file["page_count"]) and not number_disagrees(FileInfo(**file["info"]), chapter_key)
 
 
 def holds_another_chapter(path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:
     """Check an untracked file's own metadata; files without any may be replaced."""
-    try:
-        with zipfile.ZipFile(path) as archive:
-            info = ET.fromstring(archive.read("ComicInfo.xml"))
-    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile):
+    return names_another_chapter(read_comic(path), series, chapter)
+
+
+def names_another_chapter(info: FileInfo, series: dict[str, Any], chapter: dict[str, Any]) -> bool:
+    if not info.series or not info.number:
         return False
     volume, number = comic_volume_and_number(chapter.get("chapter_key"))
-    found = (info.findtext("Series"), info.findtext("Volume") or "", info.findtext("Number"))
-    if not found[0] or not found[2]:
-        return False
-    return found != (str(series.get("title") or "Manga"), volume, number)
+    return (info.series, info.volume, info.number) != (str(series.get("title") or "Manga"), volume, number)
 
 
 def prepare_staging_dir(staging_dir: Path) -> None:
