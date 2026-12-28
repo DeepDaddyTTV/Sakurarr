@@ -12,6 +12,7 @@
     - { id: monitoring, title: Monitoring, icon: bookmark, text: Choose what downloads by itself. }
     - { id: wanted-and-queue, title: "Wanted, queue and history", icon: warn, text: "See what is missing, waiting and done." }
     - { id: sources, title: Sources, icon: globe, text: The 31 sites Sakurarr can read. }
+    - { id: phones, title: Phones, icon: phone, text: "Home Screen app and iPhone Duo." }
 - group: Settings
   pages:
     - { id: settings, title: Settings, icon: settings, text: "Metadata, the daily check, readers and theme." }
