@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from .downloader import PAGE_SUFFIXES, MangaDownloader, render_naming_template, resolve_library_folder
 from . import auth, catalog, health, scraper
+from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
+from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
@@ -48,6 +50,14 @@ PUBLICATION_INFO_DAYS = 7
 DEFAULT_METADATA_PROVIDER = "anilist"
 DEFAULT_SCAN_TIME = "20:00"
 SCAN_TIME_ZONE = ZoneInfo("America/New_York")
+# What the folder checks do, with the first choice as the default.
+FOLDER_SETTINGS = {
+    "folder_check": ("6h", "hourly", "daily", "manual"),
+    "new_folder_action": ("list", "import"),
+    "missing_file_action": ("missing", "unmonitor"),
+    "new_file_action": ("link", "list"),
+    "show_found_count": ("yes", "no"),
+}
 METADATA_PROVIDERS = [
     {"id": "anilist", "name": "AniList"},
     {"id": "mangaupdates", "name": "MangaUpdates"},
@@ -132,6 +142,14 @@ downloader = MangaDownloader(
     library_roots=LIBRARY_ROOTS,
     work_dir=WORK_DIR,
     request_delay=REQUEST_DELAY,
+)
+library_import = LibraryImport(
+    store,
+    downloader,
+    roots=LIBRARY_ROOTS,
+    work_dir=WORK_DIR,
+    provider=lambda: store.get_setting("default_metadata_provider") or DEFAULT_METADATA_PROVIDER,
+    on_imported=lambda series_id: finish_import(series_id),
 )
 monitor_task: asyncio.Task[None] | None = None
 background_tasks: set[asyncio.Task[None]] = set()
@@ -287,7 +305,8 @@ class SeriesCreate(BaseModel):
     @field_validator("folder")
     @classmethod
     def trim_folder(cls, value: str) -> str:
-        return " ".join(value.strip().split())
+        # Spaces inside stay, because the name must match a folder that already exists.
+        return value.strip()
 
     @field_validator("metadata_provider", "metadata_provider_override")
     @classmethod
@@ -334,6 +353,13 @@ class SettingsUpdate(BaseModel):
     default_metadata_provider: str = DEFAULT_METADATA_PROVIDER
     global_scan_time: str = Field(default=DEFAULT_SCAN_TIME, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
+    # Left as they are when not given.
+    folder_check: Literal["6h", "hourly", "daily", "manual"] | None = None
+    new_folder_action: Literal["list", "import"] | None = None
+    missing_file_action: Literal["missing", "unmonitor"] | None = None
+    new_file_action: Literal["link", "list"] | None = None
+    show_found_count: Literal["yes", "no"] | None = None
+
     @field_validator("default_metadata_provider")
     @classmethod
     def validate_default_metadata_provider(cls, value: str) -> str:
@@ -378,6 +404,43 @@ class SeriesReset(BaseModel):
 
 class OldFiles(BaseModel):
     files: list[str] = Field(min_length=1, max_length=10_000)
+
+
+class FoundFolder(BaseModel):
+    path: str = Field(min_length=1, max_length=2000)
+
+
+class FoundFolderVisibility(FoundFolder):
+    hidden: bool
+
+
+class FoundFolderSearch(FoundFolder):
+    query: str = Field(min_length=2, max_length=500)
+
+
+class FoundFolderMatch(FoundFolder):
+    index: int = Field(ge=0, le=50)
+
+
+class FoundFolderChoice(FoundFolder):
+    # "local" imports the files without a source.
+    monitor: Literal["all", "new", "none", "local"] = "all"
+
+
+class FoundFolderImport(BaseModel):
+    folders: list[FoundFolderChoice] = Field(min_length=1, max_length=1000)
+    download: bool = False
+
+
+class LooseFileChoice(BaseModel):
+    path: str = Field(min_length=1, max_length=2000)
+    action: Literal["link", "new", "leave"]
+    chapter_ids: list[int] = Field(default_factory=list, max_length=50)
+    name: str = Field(default="", max_length=120)
+
+
+class LooseFileMatch(BaseModel):
+    files: list[LooseFileChoice] = Field(min_length=1, max_length=5000)
 
 
 class LocalSeriesImport(BaseModel):
@@ -510,7 +573,14 @@ async def get_settings() -> dict[str, Any]:
         "global_scan_time": store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME,
         "scan_time_zone": "America/New_York",
         "library_roots": [str(path) for path in LIBRARY_ROOTS],
+        **{name: folder_setting(name) for name in FOLDER_SETTINGS},
+        "hidden_folders": [item["path"] for item in store.list_found_folders() if item["hidden"]],
     }
+
+
+def folder_setting(name: str) -> str:
+    saved = store.get_setting(name)
+    return saved if saved in FOLDER_SETTINGS[name] else FOLDER_SETTINGS[name][0]
 
 
 @app.get("/api/meta")
@@ -618,6 +688,9 @@ async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
     store.set_setting("komga_url", str(payload.komga_url or "").strip())
     store.set_setting("default_metadata_provider", payload.default_metadata_provider)
     store.set_setting("global_scan_time", payload.global_scan_time)
+    for name in FOLDER_SETTINGS:
+        if getattr(payload, name) is not None:
+            store.set_setting(name, getattr(payload, name))
     return await get_settings()
 
 
@@ -681,6 +754,99 @@ def _resolve_import_folder(raw_path: str) -> tuple[Path, Path]:
                 raise HTTPException(status_code=400, detail="Choose an existing folder inside a configured library root.")
             return root, candidate
     raise HTTPException(status_code=400, detail="Folder must stay inside one of the configured library roots.")
+
+
+@app.get("/api/library/found")
+async def list_found_folders() -> dict[str, Any]:
+    """Folders on disk that are not in the library, with their matches."""
+    busy = {item["path"] for item in library_import.queue if item["state"] in {"waiting", "reading"}}
+    folders = [
+        {**item, "chapters": describe_numbers(item.pop("numbers"))}
+        for item in store.list_found_folders()
+        if item["path"] not in busy
+    ]
+    return {
+        "folders": folders,
+        "roots": [str(path) for path in LIBRARY_ROOTS],
+        "checking": library_import.checking,
+        "last_check_at": store.get_setting("last_folder_check") or None,
+        "import": library_import.progress(),
+    }
+
+
+@app.post("/api/library/found/check")
+async def check_found_folders() -> dict[str, bool]:
+    if library_import.checking:
+        return {"started": False}
+    run_in_background(library_import.check(search_again=True))
+    return {"started": True}
+
+
+@app.post("/api/library/found/hide")
+async def hide_found_folder(payload: FoundFolderVisibility) -> dict[str, bool]:
+    if not store.hide_found_folder(payload.path, payload.hidden):
+        raise HTTPException(status_code=404, detail="This folder is no longer listed.")
+    if not payload.hidden:
+        run_in_background(library_import.search())
+    return {"ok": True}
+
+
+def require_found_folder(path: str) -> dict[str, Any]:
+    found = store.get_found_folder(path)
+    if not found:
+        raise HTTPException(status_code=404, detail="This folder is no longer listed.")
+    return found
+
+
+@app.post("/api/library/found/search")
+async def search_found_folder(payload: FoundFolderSearch) -> dict[str, Any]:
+    """Look for another match, by title or link."""
+    require_found_folder(payload.path)
+    try:
+        candidates = await library_import.find_candidates(" ".join(payload.query.split()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    store.set_found_candidates(payload.path, candidates)
+    return {"candidates": candidates}
+
+
+@app.post("/api/library/found/count")
+async def count_found_chapters(payload: FoundFolderMatch) -> dict[str, Any]:
+    try:
+        return {"candidate": await library_import.count_candidate(payload.path, payload.index)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/library/found/choose")
+async def choose_found_match(payload: FoundFolderMatch) -> dict[str, bool]:
+    try:
+        await library_import.choose(payload.path, payload.index)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/library/found/import")
+async def import_found_folders(payload: FoundFolderImport) -> dict[str, int]:
+    added = library_import.add_to_queue([item.model_dump() for item in payload.folders], download=payload.download)
+    if not added:
+        raise HTTPException(status_code=409, detail="These folders have changed. Look at the list again.")
+    run_in_background(library_import.run_queue())
+    return {"added": added}
+
+
+@app.post("/api/library/found/import/stop")
+async def stop_found_import() -> dict[str, bool]:
+    library_import.stopping = library_import.importing
+    return {"ok": True}
+
+
+@app.post("/api/library/found/import/close")
+async def close_found_import() -> dict[str, bool]:
+    if not library_import.importing:
+        library_import.queue = []
+    return {"ok": True}
 
 
 @app.get("/api/library/folders")
@@ -870,6 +1036,7 @@ async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
             message += f" Could not restore renamed file(s): {', '.join(restore_failures)}. Check the selected folder."
         raise HTTPException(status_code=500, detail=message) from exc
 
+    store.forget_found_folders([str(folder)])
     if payload.source_url and series:
         schedule_check(int(series["id"]))
     return {"ok": True, "series": store.get_series(int(series["id"])), "imported_chapters": len(chapters)}
@@ -1232,6 +1399,51 @@ async def delete_old_files(series_id: int, payload: OldFiles) -> dict[str, int]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.get("/api/series/{series_id}/loose-files")
+async def list_loose_files(series_id: int) -> dict[str, Any]:
+    """Files in the series' folder that belong to no chapter, each with the likeliest one."""
+    series = store.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found.")
+    by_key = {canonical_chapter_key(chapter["chapter_key"]): chapter for chapter in store.list_chapters(series_id)}
+    files = []
+    for item in store.list_loose_files(series_id):
+        path = Path(item["path"])
+        titles = [series["title"], path.parent.name]
+        keys = chapter_range(path.name, titles) or list(chapters_in_names([path.name], titles, by_key))
+        chapters = [by_key[key] for key in keys if key in by_key]
+        files.append(
+            {
+                "path": item["path"],
+                "name": path.name,
+                "page_count": item["page_count"],
+                "size_label": format_file_size(item["size"]),
+                "left_alone": item["left_alone"],
+                "chapter_ids": [int(chapter["id"]) for chapter in chapters] if len(chapters) == len(keys) else [],
+                "has_file": any(chapter["status"] == "downloaded" for chapter in chapters),
+                "new_name": f"Chapter {keys[0]}" if len(keys) == 1 else extra_name(path.name, titles),
+            }
+        )
+    return {"files": files}
+
+
+@app.post("/api/series/{series_id}/loose-files")
+async def match_loose_files(series_id: int, payload: LooseFileMatch) -> dict[str, int]:
+    if not store.get_series(series_id):
+        raise HTTPException(status_code=404, detail="Series not found.")
+    if any(item.action == "link" and not item.chapter_ids for item in payload.files):
+        raise HTTPException(status_code=400, detail="Choose a chapter for each file.")
+    choices = [(item.path, item.chapter_ids if item.action == "link" else [], item.name) for item in payload.files if item.action != "leave"]
+    try:
+        linked = await asyncio.to_thread(downloader.match_files, series_id, choices) if choices else 0
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    store.leave_loose_files(series_id, [item.path for item in payload.files if item.action == "leave"])
+    # A file that was replaced is on its own now.
+    run_in_background(downloader.check_files(series_id))
+    return {"linked": linked}
+
+
 @app.get("/api/series/{series_id}/chapters")
 async def list_chapters(series_id: int) -> dict[str, Any]:
     if not store.get_series(series_id):
@@ -1357,7 +1569,7 @@ async def list_events(
 
 @app.get("/api/wanted")
 async def get_wanted() -> dict[str, Any]:
-    return {"chapters": store.list_wanted()}
+    return {"chapters": [item for item in store.list_wanted() if item["series_id"] != library_import.reading]}
 
 
 @app.post("/api/queue/remove")
@@ -1372,8 +1584,10 @@ async def remove_from_queue(payload: QueueRemoval) -> dict[str, Any]:
 async def get_status() -> dict[str, Any]:
     """The small numbers in the menu, cheap enough to ask for every few seconds."""
     problems = await find_problems()
+    show_found = folder_setting("show_found_count") == "yes"
     return {
-        **store.library_counts(),
+        **store.library_counts(library_import.reading),
+        "found": store.count_found_folders() if show_found else 0,
         "health": len(problems),
         "health_level": problems[0]["level"] if problems else "",
         "scan": scan_progress,
@@ -1484,6 +1698,11 @@ def schedule_download(series_id: int) -> None:
     run_in_background(downloader.download_pending(series_id))
 
 
+def finish_import(series_id: int) -> None:
+    schedule_download(series_id)
+    run_in_background(refresh_publication_info(series_id))
+
+
 def resume_queue() -> None:
     for series_id in store.series_with_pending_chapters():
         schedule_download(series_id)
@@ -1526,6 +1745,8 @@ def measure_files(chapters: list[tuple[int, str]]) -> list[tuple[int, str, int]]
 async def monitor_loop() -> None:
     while True:
         try:
+            if library_import.is_due(datetime.now(timezone.utc)):
+                run_in_background(library_import.check())
             await run_daily_scan(datetime.now(SCAN_TIME_ZONE))
         except asyncio.CancelledError:
             raise
@@ -1576,7 +1797,7 @@ async def scan_all(series_list: list[dict[str, Any]]) -> None:
             schedule_download(series_id)
         scanned = {int(series["id"]) for series in series_list}
         for series in store.list_series():
-            if int(series["id"]) not in scanned:
+            if int(series["id"]) not in scanned and int(series["id"]) != library_import.reading:
                 await downloader.check_files(int(series["id"]))
         store.set_setting("last_scan_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
         run_in_background(record_missing_file_sizes())
