@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.10.2
+
+### Changed
+
+- Sakurarr now gives its own name to the sites it reads. It used the app's old name before.
+- Covers are looked up again once after the update, because the saved ones were stored under the old name.
+
 ## 2.10.1
 
 ### Fixed

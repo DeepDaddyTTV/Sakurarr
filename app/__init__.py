@@ -1,1 +1,1 @@
-"""TCB CBZ Monitor application package."""
+"""Sakurarr application package."""

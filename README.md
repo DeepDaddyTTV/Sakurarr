@@ -79,7 +79,7 @@ Reading lists can be imported from the Library import page using CSV, JSON, or X
 
 ## Supported Sites
 
-The current release supports 31 domains. This rollout keeps the easy public HTML-compatible sources from the EverythingMoe manga and manhwa lists, and now adds coverage for a few more live structures that do not use the original TCB layout.
+The current release supports 31 domains. This rollout keeps the easy public HTML-compatible sources from the EverythingMoe manga and manhwa lists, and now adds coverage for a few more live structures with their own page layouts.
 
 | Site | Domain | Provider family |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 import { get, state } from "./core.js";
 
-const CACHE_KEY = "tcbscanner-series-art-v10";
+const CACHE_KEY = "sakurarr-series-art-v10";
 const CACHE_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
 const LOOKUPS_AT_ONCE = 2;
