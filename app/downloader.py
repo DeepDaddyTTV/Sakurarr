@@ -3,19 +3,27 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
-
 from . import scraper
-from .canonical_identity import CanonicalIdentities, canonical_chapter, comic_info
+from .canonical_identity import (
+    CanonicalIdentities,
+    canonical_chapter,
+    comic_info,
+    comic_volume_and_number,
+)
 from .store import Store
 
 
 class DownloadCancelled(Exception):
+    pass
+
+
+class ChapterRemoved(DownloadCancelled):
     pass
 
 
@@ -37,11 +45,20 @@ class MangaDownloader:
         self.identities = identities or CanonicalIdentities()
         self._download_lock = asyncio.Lock()
         self._cancelled_series: set[int] = set()
+        # Changes when a library import replaces every record, including reused ids.
+        self._library_generation = 0
         for library_root in self.library_roots or [self.primary_library_dir]:
             library_root.mkdir(parents=True, exist_ok=True)
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
-    async def check_series(self, series_id: int, *, force_download: bool = True) -> None:
+    async def check_series(
+        self,
+        series_id: int,
+        *,
+        force_download: bool = True,
+        requeue_keys: set[str] | None = None,
+    ) -> None:
+        """Scan a series. ``requeue_keys`` are chapters to download again after a reset."""
         series = self.store.get_series(series_id)
         if not series:
             return
@@ -49,8 +66,11 @@ class MangaDownloader:
             self.store.add_event(series_id, None, "warning", "Scan skipped: this series has no source URL configured.")
             return
         self.store.record_check_start(series_id)
+        generation = self._library_generation
         try:
             source_url, chapters, source_index = await self._discover_series_chapters(series)
+            if not self._is_current(series_id, generation):
+                return
             if source_index == 0 and source_url != series["source_url"]:
                 self.store.update_series_source(series_id, source_url)
                 self.store.add_event(series_id, None, "info", "Resolved chapter URL to series page.")
@@ -61,6 +81,14 @@ class MangaDownloader:
                 status_for_new = "skipped"
 
             created = self.store.upsert_chapters(series_id, chapters, status_for_new)
+            if requeue_keys:
+                requeued = [
+                    item for item in created
+                    if item["status"] == "skipped" and item["chapter_key"] in requeue_keys
+                ]
+                self.store.mark_selected_pending(series_id, [int(item["id"]) for item in requeued])
+                for item in requeued:
+                    item["status"] = "pending"
             if created:
                 pending_count = sum(1 for item in created if item["status"] == "pending")
                 skipped_count = sum(1 for item in created if item["status"] == "skipped")
@@ -85,27 +113,55 @@ class MangaDownloader:
             if force_download:
                 await self.download_pending(series_id)
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI event log
-            message = str(exc)
+            if not self._is_current(series_id, generation):
+                return
+            message = str(exc) or type(exc).__name__
             self.store.record_check_finish(series_id, message)
             self.store.add_event(series_id, None, "error", f"Check failed: {message}")
 
     async def download_pending(self, series_id: int) -> None:
-        async with self._download_lock:
-            if series_id in self._cancelled_series:
-                return
-            series = self.store.get_series(series_id)
-            if not series:
-                return
-            for chapter in self.store.pending_chapters(series_id):
-                if series_id in self._cancelled_series:
-                    break
+        """Download a series' queue, taking turns with other series after each chapter."""
+        generation = self._library_generation
+        attempted: set[int] = set()
+        while True:
+            async with self._download_lock:
+                if series_id in self._cancelled_series or generation != self._library_generation:
+                    return
+                series = self.store.get_series(series_id)
+                if not series:
+                    return
+                chapter = next(
+                    (
+                        item for item in self.store.pending_chapters(series_id)
+                        if int(item["id"]) not in attempted
+                    ),
+                    None,
+                )
+                if chapter is None:
+                    return
+                attempted.add(int(chapter["id"]))
                 await self._download_chapter(series, chapter)
+
+    def library_replaced(self) -> None:
+        """Stop running work from writing into a newly imported library."""
+        self._library_generation += 1
+
+    def _is_current(self, series_id: int, generation: int) -> bool:
+        return (
+            generation == self._library_generation
+            and self.store.get_series(series_id) is not None
+        )
 
     def request_cancel(self, series_id: int) -> None:
         self._cancelled_series.add(series_id)
 
     def clear_cancel(self, series_id: int) -> None:
         self._cancelled_series.discard(series_id)
+
+    def _raise_if_stopped(self, series_id: int, chapter_id: int, generation: int) -> None:
+        if generation != self._library_generation or self.store.get_chapter(chapter_id) is None:
+            raise ChapterRemoved("The chapter was removed while it was downloading.")
+        self._raise_if_cancelled(series_id)
 
     def _raise_if_cancelled(self, series_id: int) -> None:
         if series_id in self._cancelled_series:
@@ -141,6 +197,10 @@ class MangaDownloader:
         selected_url = ""
         selected_index = -1
         expected_count = int(series.get("metadata_chapter_count") or 0)
+        if expected_count:
+            # Catalog counts go stale while a series is still being published.
+            known_highest = self.store.highest_sort_key(int(series["id"]))
+            expected_count = max(expected_count, int(known_highest))
 
         for index, source_url in enumerate(candidates):
             try:
@@ -171,13 +231,14 @@ class MangaDownloader:
             if expected_count and source_chapter_set_conflicts(chapters, expected_count):
                 host = urlparse(source_url).netloc or source_url
                 failures.append(
-                    f"{host}: chapter set conflicts with catalog count {expected_count}"
+                    f"{host}: found far more chapters than the {expected_count} expected; "
+                    "check the source URL and the metadata match in Series Settings"
                 )
                 self.store.add_event(
                     int(series["id"]),
                     None,
                     "warning",
-                    f"Ignored {host}: its chapter set conflicts with the catalog count of {expected_count}.",
+                    f"Ignored {host}: it lists far more chapters than the {expected_count} expected.",
                 )
                 continue
 
@@ -186,9 +247,19 @@ class MangaDownloader:
                 selected_index = index
 
             added = 0
+            positions = {
+                float(item.get("sort_key") or 0): str(item.get("chapter_key"))
+                for item in merged.values()
+            }
             for chapter in chapters:
                 key = str(chapter.get("chapter_key") or chapter.get("url") or "").strip()
                 if not key or key in merged:
+                    continue
+                # One site may call a chapter 105 while another calls it season 2 chapter 5.
+                same_position = positions.get(float(chapter.get("sort_key") or 0), "")
+                if comic_volume_and_number(same_position)[0] or (
+                    same_position and comic_volume_and_number(key)[0]
+                ):
                     continue
                 merged[key] = chapter
                 added += 1
@@ -217,23 +288,23 @@ class MangaDownloader:
     async def _download_chapter(self, series: dict[str, Any], chapter: dict[str, Any]) -> None:
         series_id = int(series["id"])
         chapter_id = int(chapter["id"])
+        generation = self._library_generation
         self.store.set_chapter_status(chapter_id, "downloading", error=None)
         self.store.add_event(
-            int(series["id"]),
+            series_id,
             chapter_id,
             "info",
             f"Downloading {chapter['display_title']}.",
         )
         staging_dir = self.work_dir / f"series-{series['id']}" / f"chapter-{chapter_id}"
+        temp_destination: Path | None = None
         try:
             export_series = self.identities.resolve(series, self.library_roots)
             export_chapter = canonical_chapter(export_series, chapter)
-            if staging_dir.exists():
-                shutil.rmtree(staging_dir)
-            staging_dir.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(prepare_staging_dir, staging_dir)
 
             await asyncio.sleep(self.request_delay)
-            self._raise_if_cancelled(series_id)
+            self._raise_if_stopped(series_id, chapter_id, generation)
             images = await scraper.discover_page_images(
                 str(chapter["source_url"]),
                 request_delay=self.request_delay,
@@ -243,44 +314,58 @@ class MangaDownloader:
 
             image_paths: list[Path] = []
             width = max(3, len(str(len(images))))
-            for index, image in enumerate(images, start=1):
-                await asyncio.sleep(self.request_delay)
-                self._raise_if_cancelled(series_id)
-                content, content_type = await scraper.fetch_bytes(
-                    str(image["url"]),
-                    referer=str(chapter["source_url"]),
-                )
-                self._raise_if_cancelled(series_id)
-                extension = scraper.extension_from_content_type(
-                    content_type,
-                    str(image.get("extension_hint") or "jpg"),
-                )
-                image_path = staging_dir / f"{index:0{width}d}.{extension}"
-                image_path.write_bytes(content)
-                image_paths.append(image_path)
+            async with scraper.page_client() as client:
+                for index, image in enumerate(images, start=1):
+                    await asyncio.sleep(self.request_delay)
+                    self._raise_if_stopped(series_id, chapter_id, generation)
+                    content, content_type = await scraper.fetch_bytes(
+                        str(image["url"]),
+                        referer=str(chapter["source_url"]),
+                        client=client,
+                    )
+                    extension = scraper.image_extension(content)
+                    if not extension:
+                        kind = content_type.split(";")[0].strip() or "unknown content"
+                        raise ValueError(
+                            f"Page {index} of {len(images)} is not an image (the site sent {kind})."
+                        )
+                    image_path = staging_dir / f"{index:0{width}d}.{extension}"
+                    await asyncio.to_thread(image_path.write_bytes, content)
+                    image_paths.append(image_path)
 
-            destination = self._chapter_cbz_path(export_series, export_chapter, page_count=len(image_paths))
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination = await asyncio.to_thread(
+                self._chapter_cbz_path,
+                export_series,
+                export_chapter,
+                page_count=len(image_paths),
+            )
             temp_destination = destination.with_suffix(destination.suffix + ".tmp")
-            with zipfile.ZipFile(temp_destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for image_path in image_paths:
-                    archive.write(image_path, image_path.name)
-                archive.writestr("ComicInfo.xml", comic_info(export_series, export_chapter, len(image_paths)))
-            temp_destination.replace(destination)
+            file_size = await asyncio.to_thread(
+                package_cbz,
+                temp_destination,
+                image_paths,
+                comic_info(export_series, export_chapter, len(image_paths)),
+            )
 
+            # Nothing may be awaited from here on, so a delete cannot slip in between.
+            self._raise_if_stopped(series_id, chapter_id, generation)
+            temp_destination.replace(destination)
             self.store.set_chapter_status(
                 chapter_id,
                 "downloaded",
                 cbz_path=str(destination),
                 page_count=len(image_paths),
+                file_size=file_size,
                 error=None,
             )
             self.store.add_event(
-                int(series["id"]),
+                series_id,
                 chapter_id,
                 "info",
                 f"Packaged {len(image_paths)} page(s) into {destination.name}.",
             )
+        except ChapterRemoved:
+            pass
         except DownloadCancelled:
             self.store.set_chapter_status(chapter_id, "pending", error=None)
             self.store.add_event(
@@ -289,17 +374,18 @@ class MangaDownloader:
                 "info",
                 f"Canceled {chapter['display_title']} for series reset.",
             )
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            self.store.set_chapter_status(chapter_id, "failed", error=str(exc))
-            self.store.add_event(
-                int(series["id"]),
-                chapter_id,
-                "error",
-                f"Download failed for {chapter['display_title']}: {exc}",
-            )
+        except Exception as exc:  # noqa: BLE001 - one bad chapter must not stall the queue
+            if generation == self._library_generation:
+                message = str(exc) or type(exc).__name__
+                self.store.set_chapter_status(chapter_id, "failed", error=message)
+                self.store.add_event(
+                    series_id,
+                    chapter_id,
+                    "error",
+                    f"Download failed for {chapter['display_title']}: {message}",
+                )
         finally:
-            if staging_dir.exists():
-                shutil.rmtree(staging_dir, ignore_errors=True)
+            await asyncio.to_thread(remove_leftovers, staging_dir, temp_destination)
 
     def _chapter_cbz_path(
         self,
@@ -315,16 +401,79 @@ class MangaDownloader:
         )
         template = str(series.get("naming_format") or self.store.get_default_naming_format())
         file_name = render_naming_template(series, chapter, template, page_count)
-        return folder / file_name
+        destination = folder / file_name
+        if self._path_is_free(destination, series, chapter):
+            return destination
+
+        # The naming format gave two chapters the same name, so add the number.
+        number = padded_chapter_number(str(chapter.get("chapter_key") or ""))
+        for suffix in (f"Chapter {number}", f"Chapter {number} ({chapter['id']})"):
+            candidate = folder / f"{destination.stem} - {safe_component(suffix, 'Chapter')}.cbz"
+            if self._path_is_free(candidate, series, chapter):
+                return candidate
+        raise ValueError(
+            f"{file_name} already belongs to another chapter. Add the chapter number to the naming format."
+        )
+
+    def _path_is_free(self, path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:
+        owners = self.store.chapter_file_owners(str(path))
+        if int(chapter["id"]) in owners:
+            return True
+        if owners:
+            return False
+        return not path.exists() or not holds_another_chapter(path, series, chapter)
+
+
+def holds_another_chapter(path: Path, series: dict[str, Any], chapter: dict[str, Any]) -> bool:
+    """Check an untracked file's own metadata; files without any may be replaced."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            info = ET.fromstring(archive.read("ComicInfo.xml"))
+    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile):
+        return False
+    volume, number = comic_volume_and_number(chapter.get("chapter_key"))
+    found = (info.findtext("Series"), info.findtext("Volume") or "", info.findtext("Number"))
+    if not found[0] or not found[2]:
+        return False
+    return found != (str(series.get("title") or "Manga"), volume, number)
+
+
+def prepare_staging_dir(staging_dir: Path) -> None:
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+
+def package_cbz(target: Path, image_paths: list[Path], metadata: bytes) -> int:
+    """Write the archive and return its size. Images are already compressed, so store them."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
+        for image_path in image_paths:
+            archive.write(image_path, image_path.name)
+        archive.writestr("ComicInfo.xml", metadata)
+    return target.stat().st_size
+
+
+def remove_leftovers(staging_dir: Path, temp_destination: Path | None) -> None:
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    if temp_destination is not None:
+        try:
+            temp_destination.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def source_chapter_set_conflicts(
     chapters: list[dict[str, object]],
     expected_count: int,
 ) -> bool:
+    """Spot a source for the wrong series: far more chapters than the catalog lists.
+
+    Catalogs lag behind and count bonus chapters differently, so allow some room.
+    """
     if expected_count <= 0 or not chapters:
         return False
-    tolerance = max(2, int(expected_count * 0.05))
+    tolerance = max(10, int(expected_count * 0.15))
     numeric_keys: list[float] = []
     for chapter in chapters:
         try:

@@ -4,6 +4,8 @@ import json
 import re
 import sqlite3
 import threading
+import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ def utc_now() -> str:
 DEFAULT_NAMING_FORMAT = "{ChapterFullTitle}"
 LEGACY_DEFAULT_NAMING_FORMAT = "{ChapterTitle}"
 SNAPSHOT_SCHEMA_VERSION = 7
+MAX_STORED_EVENTS = 10_000
+EVENT_PRUNE_INTERVAL = 250
 
 
 def normalize_backup_source_urls(value: Any) -> list[str]:
@@ -53,9 +57,57 @@ def serialize_backup_source_urls(value: Any) -> str:
     return json.dumps(normalize_backup_source_urls(value), separators=(",", ":"))
 
 
+def canonical_chapter_key(value: Any) -> str:
+    """Treat zero-padded numbers such as 007 as the same chapter as 7."""
+    key = str(value or "").strip()
+    match = re.fullmatch(r"0+(\d+(?:\.\d+)?)", key)
+    return match.group(1) if match else key
+
+
+class ChapterIndex:
+    """Looks up a series' stored chapters by URL and number while a scan is saved."""
+
+    def __init__(self, rows: Iterable[dict[str, Any]]) -> None:
+        self.by_url: dict[str, dict[str, Any]] = {}
+        self.by_key: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            self.add(row)
+
+    def add(self, row: dict[str, Any]) -> None:
+        self.by_url[row["source_url"]] = row
+        self.by_key.setdefault(canonical_chapter_key(row["chapter_key"]), []).append(row)
+
+    def update(self, row: dict[str, Any], values: dict[str, Any]) -> None:
+        self.by_url.pop(row["source_url"], None)
+        self.by_key[canonical_chapter_key(row["chapter_key"])].remove(row)
+        row.update(values)
+        self.add(row)
+
+    def match(
+        self,
+        source_url: str,
+        chapter_key: str,
+        incoming_keys: dict[str, str],
+    ) -> dict[str, Any] | None:
+        """Find the stored record for a scanned chapter, even if its key was corrected."""
+        same_number = [
+            row
+            for row in self.by_key.get(canonical_chapter_key(chapter_key), [])
+            # A record whose URL belongs to a different scanned chapter is not ours.
+            if incoming_keys.get(row["source_url"], chapter_key) == chapter_key
+        ]
+        exact = next((row for row in same_number if row["chapter_key"] == chapter_key), None)
+        return exact or self.by_url.get(source_url) or next(iter(same_number), None)
+
+
 class Store:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        # Lets the web app skip reloading a chapter list that has not changed.
+        self._revision_epoch = uuid.uuid4().hex[:8]
+        self._revision_counter = 0
+        self._chapter_revisions: dict[int, int] = {}
+        self._events_until_prune = EVENT_PRUNE_INTERVAL
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -130,6 +182,15 @@ class Store:
             self._ensure_column("series", "preferred_translator", "TEXT NOT NULL DEFAULT 'auto'")
             self._ensure_column("series", "local_only", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("series", "reading_list_data", "TEXT")
+            self._ensure_column("chapters", "file_size", "INTEGER")
+            for name, target in (
+                ("idx_chapters_series_key", "chapters(series_id, chapter_key)"),
+                ("idx_chapters_status", "chapters(status)"),
+                ("idx_events_series", "events(series_id)"),
+                ("idx_events_chapter", "events(chapter_id)"),
+            ):
+                self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {target}")
+            self._prune_events()
             self._conn.execute(
                 """
                 INSERT OR IGNORE INTO settings (key, value)
@@ -151,6 +212,30 @@ class Store:
                 """,
                 (DEFAULT_NAMING_FORMAT, LEGACY_DEFAULT_NAMING_FORMAT),
             )
+
+    def _touch_chapters(self, series_id: int | None) -> None:
+        if series_id is None:
+            return
+        self._revision_counter += 1
+        self._chapter_revisions[int(series_id)] = self._revision_counter
+
+    def _touch_all_chapters(self) -> None:
+        self._chapter_revisions.clear()
+        self._revision_epoch = uuid.uuid4().hex[:8]
+
+    def _with_revision(self, series: dict[str, Any]) -> dict[str, Any]:
+        revision = self._chapter_revisions.get(int(series["id"]), 0)
+        series["chapters_revision"] = f"{self._revision_epoch}-{revision}"
+        return series
+
+    def _prune_events(self) -> None:
+        self._conn.execute(
+            """
+            DELETE FROM events
+            WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)
+            """,
+            (MAX_STORED_EVENTS,),
+        )
 
     def _ensure_column(self, table: str, column: str, column_type: str) -> None:
         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -266,7 +351,7 @@ class Store:
                 ORDER BY s.created_at DESC
                 """
             ).fetchall()
-        return [self._row_to_dict(row) for row in rows]
+        return [self._with_revision(self._row_to_dict(row)) for row in rows]
 
     def get_series(self, series_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -287,7 +372,7 @@ class Store:
                 """,
                 (series_id,),
             ).fetchone()
-        return self._row_to_dict(row) if row else None
+        return self._with_revision(self._row_to_dict(row)) if row else None
 
     def search_series(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
         cleaned = " ".join(str(query or "").strip().split())
@@ -376,6 +461,7 @@ class Store:
     def delete_series(self, series_id: int) -> None:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
+            self._chapter_revisions.pop(series_id, None)
 
     def reset_series(self, series_id: int) -> int:
         with self._lock, self._conn:
@@ -402,6 +488,7 @@ class Store:
                 """,
                 (series_id,),
             )
+            self._touch_chapters(series_id)
         self.add_event(series_id, None, "info", f"Reset chapter index; cleared {removed} record(s).")
         return removed
 
@@ -438,47 +525,51 @@ class Store:
     ) -> list[dict[str, Any]]:
         created: list[dict[str, Any]] = []
         now = utc_now()
+        incoming_keys = {
+            str(chapter["url"]): str(chapter["chapter_key"])
+            for chapter in chapters
+        }
         with self._lock, self._conn:
+            index = ChapterIndex(
+                dict(row)
+                for row in self._conn.execute(
+                    "SELECT * FROM chapters WHERE series_id = ? ORDER BY id",
+                    (series_id,),
+                ).fetchall()
+            )
             for chapter in chapters:
                 source_url = str(chapter["url"])
                 chapter_key = str(chapter["chapter_key"])
-                existing = self._conn.execute(
-                    """
-                    SELECT * FROM chapters
-                    WHERE series_id = ? AND chapter_key = ?
-                    ORDER BY id
-                    LIMIT 1
-                    """,
-                    (series_id, chapter_key),
-                ).fetchone()
+                existing = index.match(source_url, chapter_key, incoming_keys)
                 if existing:
-                    existing_url = str(existing["source_url"] or "")
-                    replacement = self._conn.execute(
-                        """
-                        SELECT id FROM chapters
-                        WHERE series_id = ? AND source_url = ? AND id != ?
-                        LIMIT 1
-                        """,
-                        (series_id, source_url, int(existing["id"])),
-                    ).fetchone()
-                    if not replacement:
-                        recovered = existing["status"] == "failed" and source_url != existing_url
+                    url_owner = index.by_url.get(source_url)
+                    if url_owner and url_owner["id"] != existing["id"]:
+                        continue
+                    recovered = (
+                        existing["status"] == "failed"
+                        and source_url != existing["source_url"]
+                    )
+                    values = {
+                        "source_url": source_url,
+                        "chapter_key": chapter_key,
+                        "sort_key": float(chapter.get("sort_key") or 0),
+                        "display_title": chapter["title"],
+                        "status": "pending" if recovered else existing["status"],
+                        "error": None if recovered else existing["error"],
+                    }
+                    if any(existing[name] != value for name, value in values.items()):
                         self._conn.execute(
                             """
                             UPDATE chapters
-                            SET source_url = ?, sort_key = ?, display_title = ?,
-                                status = ?, error = ?
-                            WHERE id = ?
+                            SET source_url = :source_url, chapter_key = :chapter_key,
+                                sort_key = :sort_key, display_title = :display_title,
+                                status = :status, error = :error
+                            WHERE id = :id
                             """,
-                            (
-                                source_url,
-                                float(chapter.get("sort_key") or 0),
-                                chapter["title"],
-                                "pending" if recovered else existing["status"],
-                                None if recovered else existing["error"],
-                                int(existing["id"]),
-                            ),
+                            {**values, "id": int(existing["id"])},
                         )
+                        index.update(existing, values)
+                        self._touch_chapters(series_id)
                     continue
                 cur = self._conn.execute(
                     """
@@ -503,7 +594,10 @@ class Store:
                         "SELECT * FROM chapters WHERE id = ?",
                         (int(cur.lastrowid),),
                     ).fetchone()
+                    index.add(dict(row))
                     created.append(self._row_to_dict(row))
+            if created:
+                self._touch_chapters(series_id)
         return created
 
     def list_chapters(self, series_id: int) -> list[dict[str, Any]]:
@@ -530,6 +624,60 @@ class Store:
             rows = self._conn.execute(query, params).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
+    def highest_sort_key(self, series_id: int) -> float:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(sort_key) FROM chapters WHERE series_id = ?",
+                (series_id,),
+            ).fetchone()
+        return float(row[0] or 0)
+
+    def series_with_pending_chapters(self) -> list[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT series_id FROM chapters WHERE status = 'pending' ORDER BY series_id"
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def chapter_status_counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT status, COUNT(*) FROM chapters GROUP BY status"
+            ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def chapter_file_owners(self, cbz_path: str) -> list[int]:
+        """Return chapters recorded at this path, ignoring case for shared Windows folders."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, cbz_path FROM chapters WHERE length(cbz_path) = ?",
+                (len(cbz_path),),
+            ).fetchall()
+        wanted = cbz_path.casefold()
+        return [int(row["id"]) for row in rows if str(row["cbz_path"]).casefold() == wanted]
+
+    def chapters_missing_file_size(self) -> list[tuple[int, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, cbz_path FROM chapters
+                WHERE file_size IS NULL AND cbz_path IS NOT NULL AND cbz_path != ''
+                ORDER BY id
+                """
+            ).fetchall()
+        return [(int(row["id"]), str(row["cbz_path"])) for row in rows]
+
+    def set_file_sizes(self, sizes: list[tuple[int, str, int]]) -> None:
+        """Record sizes as (chapter id, path, bytes); the path guards against replaced rows."""
+        if not sizes:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE chapters SET file_size = ? WHERE id = ? AND cbz_path = ?",
+                [(size, chapter_id, path) for chapter_id, path, size in sizes],
+            )
+            self._touch_all_chapters()
+
     def recover_interrupted_downloads(self) -> dict[int, int]:
         with self._lock, self._conn:
             rows = self._conn.execute(
@@ -552,6 +700,8 @@ class Store:
                     WHERE status = 'downloading'
                     """
                 )
+                for series_id in recovered:
+                    self._touch_chapters(series_id)
         return recovered
 
     def list_queue_items(
@@ -602,6 +752,7 @@ class Store:
         *,
         cbz_path: str | None = None,
         page_count: int | None = None,
+        file_size: int | None = None,
         error: str | None = None,
     ) -> None:
         downloaded_at = utc_now() if status == "downloaded" else None
@@ -612,12 +763,22 @@ class Store:
                 SET status = ?,
                     cbz_path = COALESCE(?, cbz_path),
                     page_count = COALESCE(?, page_count),
+                    file_size = COALESCE(?, file_size),
                     downloaded_at = COALESCE(?, downloaded_at),
                     error = ?
                 WHERE id = ?
                 """,
-                (status, cbz_path, page_count, downloaded_at, error, chapter_id),
+                (status, cbz_path, page_count, file_size, downloaded_at, error, chapter_id),
             )
+            self._touch_chapter(chapter_id)
+
+    def _touch_chapter(self, chapter_id: int) -> None:
+        row = self._conn.execute(
+            "SELECT series_id FROM chapters WHERE id = ?",
+            (chapter_id,),
+        ).fetchone()
+        if row:
+            self._touch_chapters(int(row["series_id"]))
 
     def mark_chapter_pending(self, chapter_id: int) -> dict[str, Any] | None:
         with self._lock, self._conn:
@@ -629,6 +790,7 @@ class Store:
                 """,
                 (chapter_id,),
             )
+            self._touch_chapter(chapter_id)
         return self.get_chapter(chapter_id)
 
     def mark_missing_pending(self, series_id: int) -> int:
@@ -641,6 +803,7 @@ class Store:
                 """,
                 (series_id,),
             )
+            self._touch_chapters(series_id)
             return int(cur.rowcount)
 
     def mark_failed_pending(self, series_id: int) -> int:
@@ -653,6 +816,7 @@ class Store:
                 """,
                 (series_id,),
             )
+            self._touch_chapters(series_id)
             return int(cur.rowcount)
 
     def mark_selected_pending(self, series_id: int, chapter_ids: list[int]) -> int:
@@ -671,6 +835,7 @@ class Store:
                 """,
                 (series_id, *clean_ids),
             )
+            self._touch_chapters(series_id)
             return int(cur.rowcount)
 
     def get_default_naming_format(self) -> str:
@@ -703,6 +868,11 @@ class Store:
         message: str,
     ) -> None:
         with self._lock, self._conn:
+            # The series or chapter can be deleted while its work is still finishing.
+            if series_id is not None and not self._row_exists("series", series_id):
+                return
+            if chapter_id is not None and not self._row_exists("chapters", chapter_id):
+                chapter_id = None
             self._conn.execute(
                 """
                 INSERT INTO events (series_id, chapter_id, level, message, created_at)
@@ -710,6 +880,14 @@ class Store:
                 """,
                 (series_id, chapter_id, level, message, utc_now()),
             )
+            self._events_until_prune -= 1
+            if self._events_until_prune <= 0:
+                self._events_until_prune = EVENT_PRUNE_INTERVAL
+                self._prune_events()
+
+    def _row_exists(self, table: str, row_id: int) -> bool:
+        row = self._conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (row_id,)).fetchone()
+        return row is not None
 
     def export_library_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -748,6 +926,9 @@ class Store:
             "events": events,
         }
 
+    def validate_library_snapshot(self, payload: dict[str, Any]) -> None:
+        self._normalize_snapshot(payload)
+
     def import_library_snapshot(self, payload: dict[str, Any]) -> dict[str, int]:
         snapshot = self._normalize_snapshot(payload)
 
@@ -756,6 +937,7 @@ class Store:
             self._conn.execute("DELETE FROM chapters")
             self._conn.execute("DELETE FROM series")
             self._conn.execute("DELETE FROM settings")
+            self._touch_all_chapters()
 
             if snapshot["settings"]:
                 self._conn.executemany(
@@ -905,6 +1087,14 @@ class Store:
     def _normalize_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("Imported library must be a JSON object.")
+        version = payload.get("schema_version")
+        required = ("settings", "series", "chapters")
+        if not isinstance(version, int) or any(name not in payload for name in required):
+            raise ValueError("This file is not a Sakurarr library export. Nothing was changed.")
+        if version > SNAPSHOT_SCHEMA_VERSION:
+            raise ValueError(
+                "This export came from a newer Sakurarr version. Update Sakurarr before importing it."
+            )
 
         settings = self._normalize_settings_rows(payload.get("settings", []))
         series = self._normalize_series_rows(payload.get("series", []))
@@ -971,9 +1161,13 @@ class Store:
             normalized.append(
                 {
                     "id": series_id,
-                    "title": self._require_text(row.get("title"), "Series title"),
+                    # Early releases could save a blank title, which must not block a restore.
+                    "title": self._optional_compact_text(row.get("title"))
+                    or f"Untitled series {series_id}",
                     "source_url": source_url,
-                    "folder": self._require_text(row.get("folder"), "Series folder"),
+                    "folder": self._optional_compact_text(row.get("folder"))
+                    or self._optional_compact_text(row.get("title"))
+                    or f"Untitled series {series_id}",
                     "check_interval_minutes": max(
                         1,
                         self._positive_int(

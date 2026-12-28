@@ -1,26 +1,29 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
+import base64
+import hmac
+import json
 import os
 import re
 import zipfile
+from collections.abc import Coroutine
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from .downloader import MangaDownloader, render_naming_template
+from .downloader import MangaDownloader, render_naming_template, resolve_library_folder
 from . import scraper
-from .reading_list_import import MAX_IMPORT_ENTRIES, PROVIDERS, normalize_title_key, parse_reading_list
-from .store import DEFAULT_NAMING_FORMAT, Store
+from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
+from .store import DEFAULT_NAMING_FORMAT, Store, canonical_chapter_key
 
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -28,6 +31,12 @@ LIBRARY_DIR = Path(os.getenv("LIBRARY_DIR", str(DATA_DIR / "library")))
 WORK_DIR = Path(os.getenv("WORK_DIR", str(DATA_DIR / "work")))
 REQUEST_DELAY = max(0.2, float(os.getenv("TCB_REQUEST_DELAY", "0.8")))
 APP_VERSION = (os.getenv("APP_VERSION", "0.2.0").strip() or "0.2.0")
+# Optional built-in login. Leave both unset when a proxy already protects the app.
+AUTH_USERNAME = os.getenv("AUTH_USERNAME", "").strip()
+AUTH_PASSWORD = os.getenv("AUTH_PASSWORD", "")
+if bool(AUTH_USERNAME) != bool(AUTH_PASSWORD):
+    raise RuntimeError("Set both AUTH_USERNAME and AUTH_PASSWORD, or neither.")
+IMPORT_BACKUPS_TO_KEEP = 10
 DEFAULT_METADATA_PROVIDER = "anilist"
 DEFAULT_SCAN_TIME = "20:00"
 SCAN_TIME_ZONE = ZoneInfo("America/New_York")
@@ -100,33 +109,6 @@ def parse_library_roots() -> list[Path]:
     return unique or [LIBRARY_DIR]
 
 
-def artwork_url_is_public(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-
-    if parsed.scheme not in {"http", "https"}:
-        return False
-
-    host = (parsed.hostname or "").strip()
-    if not host:
-        return False
-
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        address = None
-
-    if address is not None:
-        if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
-            return False
-    elif host.lower() in {"localhost"}:
-        return False
-
-    return True
-
-
 SCHEDULER_POLL_SECONDS = scheduler_poll_seconds()
 LIBRARY_ROOTS = parse_library_roots()
 
@@ -141,6 +123,37 @@ downloader = MangaDownloader(
     request_delay=REQUEST_DELAY,
 )
 monitor_task: asyncio.Task[None] | None = None
+background_tasks: set[asyncio.Task[None]] = set()
+
+
+def credentials_are_valid(header: str) -> bool:
+    scheme, _, encoded = header.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        supplied = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    expected = f"{AUTH_USERNAME}:{AUTH_PASSWORD}".encode()
+    return hmac.compare_digest(supplied, expected)
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    if AUTH_USERNAME and not credentials_are_valid(request.headers.get("authorization", "")):
+        return Response(
+            "Sign in to use Sakurarr.",
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="Sakurarr", charset="UTF-8"'},
+        )
+    return await call_next(request)
+
+
+def require_title(value: str) -> str:
+    cleaned = " ".join(value.strip().split())
+    if not cleaned:
+        raise ValueError("Enter a title.")
+    return cleaned
 
 
 class SeriesCreate(BaseModel):
@@ -188,9 +201,14 @@ class SeriesCreate(BaseModel):
             cleaned_urls.append(cleaned)
         return cleaned_urls
 
-    @field_validator("title", "folder")
+    @field_validator("title")
     @classmethod
-    def trim_text(cls, value: str) -> str:
+    def trim_title(cls, value: str) -> str:
+        return require_title(value)
+
+    @field_validator("folder")
+    @classmethod
+    def trim_folder(cls, value: str) -> str:
         return " ".join(value.strip().split())
 
     @field_validator("metadata_provider", "metadata_provider_override")
@@ -274,7 +292,7 @@ class LocalSeriesImport(BaseModel):
     @field_validator("title")
     @classmethod
     def trim_local_title(cls, value: str) -> str:
-        return " ".join(value.strip().split())
+        return require_title(value)
 
     @field_validator("source_url")
     @classmethod
@@ -298,6 +316,11 @@ class ReadingListEntry(BaseModel):
     score: float | None = Field(default=None, ge=0)
     external_id: str = Field(default="", max_length=100)
     source_url: str = Field(default="", max_length=500)
+
+    @field_validator("title")
+    @classmethod
+    def trim_reading_list_title(cls, value: str) -> str:
+        return require_title(value)
 
     @field_validator("source_url")
     @classmethod
@@ -348,14 +371,16 @@ async def startup() -> None:
             "info",
             f"Recovered {chapter_count} interrupted download(s) after restart.",
         )
-        schedule_download(series_id)
+    resume_queue()
+    run_in_background(record_missing_file_sizes())
     monitor_task = asyncio.create_task(monitor_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    if monitor_task:
-        monitor_task.cancel()
+    for task in (monitor_task, *background_tasks):
+        if task:
+            task.cancel()
 
 
 @app.get("/")
@@ -462,20 +487,19 @@ async def search_catalog_metadata(
 
 @app.get("/api/artwork/image")
 async def get_artwork_image(url: str) -> Response:
-    cleaned_url = str(url or "").strip()
-    if not artwork_url_is_public(cleaned_url):
-        raise HTTPException(status_code=400, detail="Enter a public artwork URL.")
-
     try:
-        payload, content_type = await scraper.fetch_bytes(cleaned_url)
+        payload, media_type = await scraper.fetch_public_image(str(url or "").strip())
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Unable to fetch artwork image.") from exc
-
-    media_type = (content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
     return Response(
         content=payload,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -494,12 +518,12 @@ async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
 
 @app.get("/api/library/export")
 async def export_library() -> JSONResponse:
-    snapshot = store.export_library_snapshot()
+    snapshot = await asyncio.to_thread(store.export_library_snapshot)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     return JSONResponse(
         content=snapshot,
         headers={
-            "Content-Disposition": f'attachment; filename="tcbscanner-library-{timestamp}.json"'
+            "Content-Disposition": f'attachment; filename="sakurarr-library-{timestamp}.json"'
         },
     )
 
@@ -507,13 +531,40 @@ async def export_library() -> JSONResponse:
 @app.post("/api/library/import")
 async def import_library(payload: dict[str, Any]) -> dict[str, Any]:
     try:
+        store.validate_library_snapshot(payload)
+        backup = await asyncio.to_thread(back_up_library)
+        # Work that started on the old library must not touch the new records.
+        downloader.library_replaced()
         counts = store.import_library_snapshot(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="The current library could not be backed up first, so nothing was imported.",
+        ) from exc
+    store.recover_interrupted_downloads()
+    resume_queue()
+    run_in_background(record_missing_file_sizes())
     return {
         "ok": True,
         "counts": counts,
+        "backup": str(backup),
     }
+
+
+def back_up_library() -> Path:
+    """Save the current library before an import replaces it, keeping recent copies."""
+    folder = DATA_DIR / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    target = folder / f"library-before-import-{timestamp}.json"
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps(store.export_library_snapshot()), encoding="utf-8")
+    temporary.replace(target)
+    for old in sorted(folder.glob("library-before-import-*.json"))[:-IMPORT_BACKUPS_TO_KEEP]:
+        old.unlink(missing_ok=True)
+    return target
 
 
 def _resolve_import_folder(raw_path: str) -> tuple[Path, Path]:
@@ -529,6 +580,17 @@ def _resolve_import_folder(raw_path: str) -> tuple[Path, Path]:
 
 @app.get("/api/library/folders")
 async def browse_library_folders(path: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(list_library_folders, path)
+
+
+def count_cbz_files(folder: Path) -> int:
+    try:
+        return sum(1 for item in folder.iterdir() if item.suffix.lower() == ".cbz" and item.is_file())
+    except OSError:
+        return 0
+
+
+def list_library_folders(path: str | None) -> dict[str, Any]:
     if not path:
         roots = []
         for configured_root in LIBRARY_ROOTS:
@@ -552,9 +614,9 @@ async def browse_library_folders(path: str | None = None) -> dict[str, Any]:
         folders.append({
             "path": str(resolved),
             "name": child.name,
-            "cbz_count": sum(1 for item in resolved.iterdir() if item.is_file() and item.suffix.lower() == ".cbz"),
+            "cbz_count": count_cbz_files(resolved),
         })
-    cbz_count = sum(1 for item in current.iterdir() if item.is_file() and item.suffix.lower() == ".cbz")
+    cbz_count = count_cbz_files(current)
     return {
         "roots": [],
         "current_path": str(current),
@@ -565,22 +627,8 @@ async def browse_library_folders(path: str | None = None) -> dict[str, Any]:
     }
 
 
-@app.post("/api/library/import-series")
-async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
-    root, folder = _resolve_import_folder(payload.folder_path)
-    if folder == root:
-        raise HTTPException(status_code=400, detail="Choose a series folder below the library root, not the root itself.")
-    for existing_series in store.list_series():
-        existing_folder = str(existing_series.get("folder") or "").strip()
-        try:
-            same_folder = existing_folder and Path(existing_folder).expanduser().resolve() == folder
-        except OSError:
-            same_folder = False
-        if same_folder:
-            raise HTTPException(
-                status_code=409,
-                detail=f"This folder is already tracked as {existing_series['title']}. Open that series instead.",
-            )
+def read_local_chapters(folder: Path) -> list[dict[str, Any]]:
+    """Check every CBZ in a folder and describe the chapters it holds."""
     files = sorted(
         (item for item in folder.iterdir() if item.is_file() and item.suffix.lower() == ".cbz"),
         key=lambda item: item.name.casefold(),
@@ -589,7 +637,6 @@ async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="This folder has no CBZ files to import.")
 
     chapters: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
     for file_path in files:
         if file_path.is_symlink():
             raise HTTPException(status_code=400, detail=f"Cannot import linked file {file_path.name}; place the CBZ inside the selected series folder first.")
@@ -608,17 +655,41 @@ async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"Cannot import {file_path.name}: {exc}") from exc
         stem = file_path.stem
         chapter_key, sort_key = scraper.parse_chapter_key(stem, stem)
-        if chapter_key in seen_keys:
-            raise HTTPException(status_code=400, detail=f"Multiple CBZ files resolve to chapter {chapter_key}; rename them to unique chapter numbers first.")
-        seen_keys.add(chapter_key)
         chapters.append({
             "url": f"local://{file_path.name}",
             "chapter_key": chapter_key,
             "sort_key": sort_key,
             "title": stem,
             "page_count": page_count,
+            "file_size": file_path.stat().st_size,
             "source_path": file_path,
         })
+    chapters = scraper.separate_restarted_seasons(chapters)
+    seen_keys: set[str] = set()
+    for chapter in chapters:
+        if chapter["chapter_key"] in seen_keys:
+            raise HTTPException(status_code=400, detail=f"Multiple CBZ files resolve to chapter {chapter['chapter_key']}; rename them to unique chapter numbers first.")
+        seen_keys.add(chapter["chapter_key"])
+    return chapters
+
+
+@app.post("/api/library/import-series")
+async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
+    root, folder = _resolve_import_folder(payload.folder_path)
+    if folder == root:
+        raise HTTPException(status_code=400, detail="Choose a series folder below the library root, not the root itself.")
+    for existing_series in store.list_series():
+        existing_folder = str(existing_series.get("folder") or "").strip()
+        try:
+            same_folder = existing_folder and Path(existing_folder).expanduser().resolve() == folder
+        except OSError:
+            same_folder = False
+        if same_folder:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This folder is already tracked as {existing_series['title']}. Open that series instead.",
+            )
+    chapters = await asyncio.to_thread(read_local_chapters, folder)
 
     naming_format = " ".join((payload.naming_format or store.get_default_naming_format()).strip().split())
     rename_plan: list[tuple[Path, Path]] = []
@@ -673,6 +744,7 @@ async def import_local_series(payload: LocalSeriesImport) -> dict[str, Any]:
                 "downloaded",
                 cbz_path=str(chapter["source_path"]),
                 page_count=int(chapter["page_count"]),
+                file_size=int(chapter["file_size"]),
             )
         store.add_event(
             int(series["id"]),
@@ -718,13 +790,14 @@ async def preview_anilist_reading_list(username: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Enter a valid public AniList username.")
     query = """
       query ($name: String) {
-        User(name: $name) {
-          name
-          mediaList(type: MANGA, perChunk: 500) {
-            status
-            progress
-            score
-            media { id title { english romaji userPreferred } }
+        MediaListCollection(userName: $name, type: MANGA) {
+          lists {
+            entries {
+              status
+              progress
+              score
+              media { id title { english romaji userPreferred } }
+            }
           }
         }
       }
@@ -747,10 +820,10 @@ async def preview_anilist_reading_list(username: str) -> dict[str, Any]:
         except (ValueError, AttributeError):
             pass
         raise HTTPException(status_code=502, detail=message) from exc
+    except NoTitlesFound as exc:
+        raise HTTPException(status_code=404, detail="That AniList account has no public manga entries to import.") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Could not retrieve that public AniList list right now.") from exc
-    if not entries:
-        raise HTTPException(status_code=404, detail="That AniList account has no manga entries to import.")
     return _reading_list_preview("anilist", entries)
 
 
@@ -817,6 +890,23 @@ async def import_reading_list(payload: ReadingListImport) -> dict[str, Any]:
     return {"ok": True, "imported": imported, "imported_count": len(imported), "monitored_count": monitored_count, "skipped": skipped, "skipped_count": len(skipped)}
 
 
+def check_series_settings(data: dict[str, Any], existing: dict[str, Any] | None = None) -> None:
+    """Refuse sources and folders that could never work, but let old saved values stand."""
+    existing = existing or {}
+    saved_urls = {existing.get("source_url"), *existing.get("backup_source_urls", [])}
+    for url in (data["source_url"], *data["backup_source_urls"]):
+        if url and url not in saved_urls and not scraper.host_is_supported(url):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{urlparse(url).netloc or url} is not a supported source. See Supported Sites in Settings.",
+            )
+    if data["folder"] != existing.get("folder"):
+        try:
+            resolve_library_folder(LIBRARY_ROOTS, data["folder"], data["title"])
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/series")
 async def create_series(payload: SeriesCreate) -> dict[str, Any]:
     data = payload.model_dump()
@@ -826,6 +916,8 @@ async def create_series(payload: SeriesCreate) -> dict[str, Any]:
         data["source_url"],
         data.get("backup_source_urls", []),
     )
+    data["folder"] = data["folder"] or data["title"]
+    check_series_settings(data)
     data["check_interval_minutes"] = int(round(float(data.pop("check_interval_hours")) * 60))
     if not data.get("metadata_id"):
         provider = str(
@@ -839,8 +931,6 @@ async def create_series(payload: SeriesCreate) -> dict[str, Any]:
             matches = []
         if matches and int(matches[0].get("match_score") or 0) >= 2:
             apply_catalog_match(data, matches[0])
-    if not data["folder"]:
-        data["folder"] = data["title"]
     series = store.create_series(data)
     schedule_check(int(series["id"]))
     return {"series": series}
@@ -864,8 +954,10 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
     )
     data["check_interval_minutes"] = int(round(float(data.pop("check_interval_hours")) * 60))
     data["reading_list_data"] = existing.get("reading_list_data")
-    if not data["folder"]:
-        data["folder"] = data["title"]
+    data["folder"] = data["folder"] or data["title"]
+    if "poster_image_url" not in payload.model_fields_set:
+        data["poster_image_url"] = existing.get("poster_image_url")
+    check_series_settings(data, existing)
     series = store.update_series(series_id, data)
     return {"series": series}
 
@@ -910,6 +1002,11 @@ async def reset_series(series_id: int, payload: SeriesReset) -> dict[str, Any]:
     series = store.get_series(series_id)
     if not series:
         raise HTTPException(status_code=404, detail="Series not found.")
+    if series.get("local_only"):
+        raise HTTPException(
+            status_code=400,
+            detail="This local-only series has no source to rescan. Add a source URL first, or delete the series and import its folder again.",
+        )
     chapters = store.list_chapters(series_id)
     cancellation_requested = any(
         chapter.get("status") == "downloading" for chapter in chapters
@@ -930,6 +1027,7 @@ async def reset_series(series_id: int, payload: SeriesReset) -> dict[str, Any]:
 
     deleted_files = 0
     missing_files = 0
+    replace_keys: set[str] = set()
     try:
         if payload.delete_files:
             file_paths = {
@@ -943,9 +1041,14 @@ async def reset_series(series_id: int, payload: SeriesReset) -> dict[str, Any]:
                         status_code=400,
                         detail="A recorded chapter file is outside the configured library roots.",
                     )
+            replace_keys = {
+                canonical_chapter_key(chapter["chapter_key"])
+                for chapter in chapters
+                if chapter.get("cbz_path")
+            }
             for file_path in file_paths:
                 try:
-                    file_path.unlink()
+                    await asyncio.to_thread(file_path.unlink)
                     deleted_files += 1
                 except FileNotFoundError:
                     missing_files += 1
@@ -962,8 +1065,9 @@ async def reset_series(series_id: int, payload: SeriesReset) -> dict[str, Any]:
     finally:
         if cancellation_requested:
             downloader.clear_cancel(series_id)
-    if payload.rescan and not series.get("local_only"):
-        schedule_check(series_id)
+    if payload.rescan:
+        # Fetch deleted chapters again even when the series does not download old ones.
+        run_in_background(downloader.check_series(series_id, requeue_keys=replace_keys))
     return {
         "ok": True,
         "removed_records": removed_records,
@@ -1040,6 +1144,9 @@ async def get_chapter_file(chapter_id: int) -> FileResponse:
     if not chapter or not chapter.get("cbz_path"):
         raise HTTPException(status_code=404, detail="Chapter file not found.")
     file_path = Path(str(chapter["cbz_path"]))
+    # An imported library can name any path, so only serve comics from the library.
+    if file_path.suffix.lower() != ".cbz" or not path_within_library_roots(file_path):
+        raise HTTPException(status_code=404, detail="Chapter file not found.")
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Chapter file not found.")
     return FileResponse(
@@ -1066,11 +1173,12 @@ async def get_queue(limit: int = 120) -> dict[str, Any]:
         decorate_chapter(chapter)
         for chapter in store.list_queue_items(("pending",), limit=bounded)
     ]
+    counts = store.chapter_status_counts()
     return {
         "downloading": downloading,
         "pending": pending,
-        "downloading_count": len(downloading),
-        "pending_count": len(pending),
+        "downloading_count": counts.get("downloading", 0),
+        "pending_count": counts.get("pending", 0),
     }
 
 
@@ -1093,32 +1201,57 @@ async def search_series(query: str, limit: int = 12) -> dict[str, Any]:
     }
 
 
+def run_in_background(work: Coroutine[Any, Any, None]) -> None:
+    """Start a task, keep it alive until it ends, and log anything that goes wrong."""
+    task = asyncio.create_task(work)
+    background_tasks.add(task)
+    task.add_done_callback(finish_background_task)
+
+
+def finish_background_task(task: asyncio.Task[None]) -> None:
+    background_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error:
+        store.add_event(None, None, "error", f"Background work failed: {error or type(error).__name__}")
+
+
 def schedule_check(series_id: int) -> None:
-    asyncio.create_task(downloader.check_series(series_id))
+    run_in_background(downloader.check_series(series_id))
 
 
 def schedule_download(series_id: int) -> None:
-    asyncio.create_task(downloader.download_pending(series_id))
+    run_in_background(downloader.download_pending(series_id))
+
+
+def resume_queue() -> None:
+    for series_id in store.series_with_pending_chapters():
+        schedule_download(series_id)
+
+
+async def record_missing_file_sizes() -> None:
+    """Fill in sizes for files saved before sizes were stored, without blocking the app."""
+    chapters = store.chapters_missing_file_size()
+    for start in range(0, len(chapters), 100):
+        sizes = await asyncio.to_thread(measure_files, chapters[start : start + 100])
+        store.set_file_sizes(sizes)
+
+
+def measure_files(chapters: list[tuple[int, str]]) -> list[tuple[int, str, int]]:
+    sizes: list[tuple[int, str, int]] = []
+    for chapter_id, path in chapters:
+        try:
+            sizes.append((chapter_id, path, Path(path).stat().st_size))
+        except OSError:
+            continue
+    return sizes
 
 
 async def monitor_loop() -> None:
     while True:
         try:
-            local_now = datetime.now(SCAN_TIME_ZONE)
-            try:
-                scan_time = datetime.strptime(
-                    store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME,
-                    "%H:%M",
-                ).time()
-            except ValueError:
-                scan_time = datetime.strptime(DEFAULT_SCAN_TIME, "%H:%M").time()
-            last_scan_date = store.get_setting("last_global_scan_date")
-            if local_now.time() >= scan_time and last_scan_date != local_now.date().isoformat():
-                # Mark the daily run before starting so a restart cannot fan out duplicate scans.
-                store.set_setting("last_global_scan_date", local_now.date().isoformat())
-                for series in store.list_series():
-                    if series["enabled"]:
-                        await downloader.check_series(int(series["id"]))
+            await run_daily_scan(datetime.now(SCAN_TIME_ZONE))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - keep the scheduler alive
@@ -1126,19 +1259,42 @@ async def monitor_loop() -> None:
         await asyncio.sleep(SCHEDULER_POLL_SECONDS)
 
 
+async def run_daily_scan(local_now: datetime) -> None:
+    """Scan every monitored series once a day, resuming the rest after a restart."""
+    try:
+        scan_time = datetime.strptime(
+            store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME,
+            "%H:%M",
+        ).time()
+    except ValueError:
+        scan_time = datetime.strptime(DEFAULT_SCAN_TIME, "%H:%M").time()
+    today = local_now.date().isoformat()
+    if local_now.time() < scan_time or store.get_setting("last_global_scan_date") == today:
+        return
+
+    due_at = datetime.combine(local_now.date(), scan_time, tzinfo=local_now.tzinfo)
+    for series in store.list_series():
+        if series["enabled"] and not checked_since(series, due_at):
+            series_id = int(series["id"])
+            await downloader.check_series(series_id, force_download=False)
+            # Download separately, so a long queue does not hold up the next scan.
+            schedule_download(series_id)
+    store.set_setting("last_global_scan_date", today)
+
+
+def checked_since(series: dict[str, Any], moment: datetime) -> bool:
+    try:
+        checked_at = datetime.fromisoformat(str(series.get("last_checked_at") or ""))
+    except ValueError:
+        return False
+    if checked_at.tzinfo is None:
+        checked_at = checked_at.replace(tzinfo=timezone.utc)
+    return checked_at >= moment
+
+
 def decorate_chapter(chapter: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(chapter)
-    cbz_path = enriched.get("cbz_path")
-    if not cbz_path:
-        enriched["file_size_bytes"] = None
-        enriched["file_size_label"] = "—"
-        return enriched
-
-    try:
-        size_bytes = Path(str(cbz_path)).stat().st_size
-    except OSError:
-        size_bytes = None
-
+    size_bytes = enriched.pop("file_size", None) if enriched.get("cbz_path") else None
     enriched["file_size_bytes"] = size_bytes
     enriched["file_size_label"] = format_file_size(size_bytes)
     return enriched

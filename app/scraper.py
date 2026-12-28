@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
+import socket
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from html import unescape
@@ -52,6 +55,19 @@ MANGADEX_ARTWORK_VARIANT_WORDS = {
 ARTWORK_SEARCH_LIMIT = 5
 ARTWORK_MIN_POSTER_CHOICES = 5
 ARTWORK_CACHE_TTL_SECONDS = 60 * 60 * 12
+ARTWORK_EMPTY_CACHE_TTL_SECONDS = 60 * 60
+MAX_ARTWORK_BYTES = 25 * 1024 * 1024
+MAX_ARTWORK_REDIRECTS = 5
+IMAGE_MEDIA_TYPES = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "avif": "image/avif",
+    "heic": "image/heic",
+    "jxl": "image/jxl",
+    "bmp": "image/bmp",
+}
 JIKAN_REQUEST_GAP_SECONDS = 1.25
 PRIMARY_SOURCE_SEARCH_DOMAINS = {"weebcentral.com", "mangack.com"}
 
@@ -199,6 +215,12 @@ WORDPRESS_IMAGE_SELECTORS = (
     ".wp-manga-chapter-img",
 )
 
+WORDPRESS_CHAPTER_LIST_SELECTORS = (
+    "li.wp-manga-chapter a[href]",
+    "#chapterlist a[href]",
+    ".eplister a[href]",
+)
+
 WORDPRESS_CHAPTER_PATTERNS = (
     re.compile(r"/chapter(?:[-/]|%20)\d", re.IGNORECASE),
     re.compile(r"-chapter-\d", re.IGNORECASE),
@@ -273,20 +295,114 @@ async def post_html(url: str, data: dict[str, str]) -> str:
     return await asyncio.to_thread(post_html_with_requests, url, data)
 
 
-async def fetch_bytes(url: str, *, referer: str | None = None) -> tuple[bytes, str]:
+def page_client() -> httpx.AsyncClient:
+    """A client to share between one chapter's page downloads."""
+    return httpx.AsyncClient(headers=HEADERS, timeout=60, follow_redirects=True)
+
+
+async def fetch_bytes(
+    url: str,
+    *,
+    referer: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[bytes, str]:
     headers = dict(HEADERS)
     headers["Accept"] = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     if referer:
         headers["Referer"] = referer
     try:
-        async with httpx.AsyncClient(headers=headers, timeout=60, follow_redirects=True) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            return response.content, response.headers.get("content-type", "")
+        if client is None:
+            async with page_client() as single_use_client:
+                response = await single_use_client.get(url, headers=headers)
+        else:
+            response = await client.get(url, headers=headers)
+        response.raise_for_status()
+        return response.content, response.headers.get("content-type", "")
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 403:
             raise
     return await asyncio.to_thread(fetch_bytes_with_requests, url, referer)
+
+
+async def resolve_public_addresses(host: str, port: int) -> list[str]:
+    """Resolve a host and refuse it when any address is private or reserved."""
+    loop = asyncio.get_running_loop()
+    try:
+        records = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("The artwork host could not be found.") from exc
+    addresses = list(dict.fromkeys(str(record[4][0]) for record in records))
+    if not addresses or not all(address_is_public(address) for address in addresses):
+        raise ValueError("The artwork host is not public.")
+    # Containers often have no IPv6 route, so try IPv4 first.
+    return sorted(addresses, key=lambda address: ":" in address)
+
+
+def address_is_public(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    address = mapped or address
+    return address.is_global and not address.is_multicast
+
+
+async def fetch_public_image(url: str) -> tuple[bytes, str]:
+    """Fetch artwork from the public internet only, and return it with its image type."""
+    for headers in (HEADERS, BROWSERLIKE_HEADERS):
+        try:
+            content = await _fetch_public_bytes(url, headers)
+            break
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 403 or headers is BROWSERLIKE_HEADERS:
+                raise
+    extension = image_extension(content)
+    if not extension:
+        raise ValueError("That address did not return an image.")
+    return content, IMAGE_MEDIA_TYPES[extension]
+
+
+async def _fetch_public_bytes(url: str, headers: dict[str, str]) -> bytes:
+    target = httpx.URL(url)
+    # Environment proxies would resolve the host again and bypass the address check.
+    async with httpx.AsyncClient(headers=headers, timeout=30, trust_env=False) as client:
+        for _ in range(MAX_ARTWORK_REDIRECTS + 1):
+            if target.scheme not in {"http", "https"} or not target.host:
+                raise ValueError("Artwork must use an http or https address.")
+            port = target.port or (443 if target.scheme == "https" else 80)
+            redirect = None
+            addresses = await resolve_public_addresses(target.host, port)
+            for index, address in enumerate(addresses):
+                # Connect to the address that was checked, so DNS cannot change in between.
+                request = client.build_request(
+                    "GET",
+                    target.copy_with(host=address),
+                    headers={"Host": target.netloc.decode("ascii")},
+                    extensions={"sni_hostname": target.raw_host.decode("ascii")},
+                )
+                try:
+                    response = await client.send(request, stream=True)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if index == len(addresses) - 1:
+                        raise
+                    continue
+                try:
+                    if response.is_redirect:
+                        redirect = target.join(response.headers["location"])
+                        break
+                    response.raise_for_status()
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        content.extend(chunk)
+                        if len(content) > MAX_ARTWORK_BYTES:
+                            raise ValueError("The artwork file is too large.")
+                    return bytes(content)
+                finally:
+                    await response.aclose()
+            if redirect is not None:
+                target = redirect
+    raise ValueError("The artwork address redirected too many times.")
 
 
 def fetch_html_with_requests(url: str) -> str:
@@ -549,7 +665,10 @@ def get_cached_artwork(title: str, source_url: str) -> dict[str, object] | None:
     if not cache_entry:
         return None
     cached_at, payload = cache_entry
-    if monotonic() - cached_at >= ARTWORK_CACHE_TTL_SECONDS:
+    # Look again sooner for a missing cover, since the lookup may just have failed.
+    has_artwork = payload.get("cover_image_url") or payload.get("poster_choices")
+    ttl = ARTWORK_CACHE_TTL_SECONDS if has_artwork else ARTWORK_EMPTY_CACHE_TTL_SECONDS
+    if monotonic() - cached_at >= ttl:
         ARTWORK_RESPONSE_CACHE.pop(artwork_cache_key(title, source_url), None)
         return None
     return payload
@@ -995,7 +1114,8 @@ def is_generic_series_artwork_url(url: str) -> bool:
 
 
 async def extract_series_page_artwork(source_url: str) -> list[str]:
-    if detect_provider(source_url) == "tcb":
+    # Only supported sites: this address comes straight from the request.
+    if detect_provider(source_url) in {None, "tcb"}:
         return []
 
     html = await fetch_html(source_url)
@@ -1453,6 +1573,20 @@ async def discover_chapters(
     request_delay: float = 0.0,
     preferred_translator: str | None = None,
 ) -> tuple[str, list[dict[str, object]]]:
+    resolved_url, chapters = await _discover_provider_chapters(
+        source_url,
+        request_delay=request_delay,
+        preferred_translator=preferred_translator,
+    )
+    return resolved_url, separate_restarted_seasons(chapters)
+
+
+async def _discover_provider_chapters(
+    source_url: str,
+    *,
+    request_delay: float = 0.0,
+    preferred_translator: str | None = None,
+) -> tuple[str, list[dict[str, object]]]:
     provider = detect_provider(source_url)
     if provider == "tcb":
         return await discover_tcb_chapters(source_url, request_delay=request_delay)
@@ -1586,12 +1720,20 @@ async def discover_atsumaru_chapters(
     source_chapter_count = (
         source_chapter_count if isinstance(source_chapter_count, int) and source_chapter_count > 0 else None
     )
-    by_chapter: dict[str, list[dict[str, object]]] = {}
+    numbered_rows: list[dict[str, object]] = []
     for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         chapter_title = str(row.get("title") or "").strip()
         chapter_key, sort_key = parse_chapter_key(chapter_title, str(row.get("id")))
+        numbered_rows.append(
+            {**row, "title": chapter_title, "chapter_key": chapter_key, "sort_key": sort_key}
+        )
+
+    by_chapter: dict[str, list[dict[str, object]]] = {}
+    # Groups label seasons differently, so only a restart within one group counts.
+    for row in separate_restarted_seasons(numbered_rows, group_by="scanId"):
+        chapter_key, sort_key = str(row.pop("chapter_key")), row.pop("sort_key")
         by_chapter.setdefault(chapter_key, []).append({**row, "_chapter_key": chapter_key, "_sort_key": sort_key})
 
     chapters: list[dict[str, object]] = []
@@ -1973,15 +2115,83 @@ def parse_tcb_chapter_links(html: str, base_url: str) -> list[dict[str, object]]
         found[url] = ChapterLink(url, title, chapter_key, sort_key)
     return [
         link.__dict__
-        for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))
+        for link in sorted(
+            only_series_links(list(found.values()), base_url),
+            key=lambda item: (item.sort_key, item.url),
+        )
     ]
+
+
+def chapter_link_series(url: str) -> tuple[str, str]:
+    """Return the series folder and the title slug that a chapter link names."""
+    parts = [part.lower() for part in urlparse(url).path.split("/") if part]
+    if "manga" in parts[:-1]:
+        position = parts.index("manga")
+        if position + 1 < len(parts) - 1:
+            return parts[position + 1], ""
+    slug = re.split(r"(?:^|[-_])(?:chapter|ch)[-_ ]*\d", parts[-1] if parts else "")[0]
+    return "", slug.strip("-_")
+
+
+def only_series_links(links: list[ChapterLink], base_url: str) -> list[ChapterLink]:
+    """Drop chapter links to other series, such as "popular" and "latest" lists."""
+    base_parts = [part.lower() for part in urlparse(normalize_url(base_url)).path.split("/") if part]
+    if not base_parts:
+        return links
+    named = [(link, *chapter_link_series(link.url)) for link in links]
+
+    folders = Counter(folder for _, folder, _ in named if folder)
+    if folders:
+        target = next(
+            (part for part in base_parts if part in folders),
+            folders.most_common(1)[0][0],
+        )
+        named = [item for item in named if not item[1] or item[1] == target]
+
+    # Some themes put chapters at the site root, named after the series.
+    target_slug = chapter_link_series(base_url)[1] or base_parts[-1]
+
+    def related(slug: str) -> bool:
+        return (
+            slug == target_slug
+            or slug.startswith(f"{target_slug}-")
+            or target_slug.startswith(f"{slug}-")
+        )
+
+    slugs = {slug for _, folder, slug in named if not folder and slug}
+    if any(related(slug) for slug in slugs):
+        target_title = normalize_artwork_key(target_slug)
+        named = [
+            (link, folder, slug)
+            for link, folder, slug in named
+            if folder or not slug or related(slug) or target_title in normalize_artwork_key(link.title)
+        ]
+    return [link for link, _, _ in named]
 
 
 def parse_wordpress_chapter_links(html: str, base_url: str) -> list[dict[str, object]]:
     soup = BeautifulSoup(html, "lxml")
     base_host = clean_host(urlparse(base_url).netloc)
+    # Prefer the theme's own chapter list; the rest of the page can link anywhere.
+    for selector in WORDPRESS_CHAPTER_LIST_SELECTORS:
+        listed = _wordpress_links(soup.select(selector), base_url, base_host)
+        if listed:
+            links = listed
+            break
+    else:
+        links = only_series_links(
+            _wordpress_links(soup.find_all("a", href=True), base_url, base_host),
+            base_url,
+        )
+    return [
+        link.__dict__
+        for link in sorted(links, key=lambda item: (item.sort_key, item.url))
+    ]
+
+
+def _wordpress_links(anchors: list[object], base_url: str, base_host: str) -> list[ChapterLink]:
     found: dict[str, ChapterLink] = {}
-    for anchor in soup.find_all("a", href=True):
+    for anchor in anchors:
         raw_href = str(anchor.get("href") or "").strip()
         if not raw_href or raw_href.startswith("#") or "{" in raw_href:
             continue
@@ -2000,10 +2210,7 @@ def parse_wordpress_chapter_links(html: str, base_url: str) -> list[dict[str, ob
             title = title_from_url(url)
         chapter_key, sort_key = parse_chapter_key(title, url)
         found[url] = ChapterLink(url, title, chapter_key, sort_key)
-    return [
-        link.__dict__
-        for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))
-    ]
+    return list(found.values())
 
 
 def parse_today_book_chapter_links(html: str, base_url: str) -> list[dict[str, object]]:
@@ -2663,23 +2870,97 @@ def parse_weebcentral_page_images(html: str, base_url: str) -> list[dict[str, ob
     ]
 
 
+CHAPTER_NUMBER = re.compile(
+    r"\b(?:chapter|ch\.?|episode|ep\.?|punch)\s*[-:#]?\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+SEASON_NUMBER = re.compile(r"(?:\bseason[\s._-]*|\bs)(\d{1,2})(?!\d|\.\d)", re.IGNORECASE)
+# Extras are numbered separately, so "Side Story 3" must not become chapter 3.
+EXTRA_CHAPTER = re.compile(
+    r"\b(?:side[\s-]*stor(?:y|ies)|extras?|bonus|specials?|prologue|epilogue|omake|"
+    r"one[\s-]*shot|interlude|afterword|notice|announcement|hiatus)\b",
+    re.IGNORECASE,
+)
+
+
 def parse_chapter_key(title: str, url: str) -> tuple[str, float]:
-    candidates = [title, url.replace("-", " ").replace("/", " ")]
-    for candidate in candidates:
-        match = re.search(
-            r"\b(?:chapter|ch\.?|episode|ep\.?|punch)\s*[-:#]?\s*(\d+(?:\.\d+)?)\b",
-            candidate,
-            re.IGNORECASE,
-        )
+    """Read a chapter's number, falling back to a text label for unnumbered chapters."""
+    title = str(title or "").strip()
+    for candidate in (title, url.replace("-", " ").replace("/", " ")):
+        match = CHAPTER_NUMBER.search(candidate)
         if match:
-            raw = match.group(1)
-            return raw, decimal_to_float(raw)
-    path_name = PurePosixPath(urlparse(url).path).name.replace("-", " ")
-    match = re.search(r"(\d+(?:\.\d+)?)", path_name)
-    if match:
-        raw = match.group(1)
-        return raw, decimal_to_float(raw)
-    return path_name or "chapter", 0.0
+            return numbered_key(match.group(1))
+
+    path_name = PurePosixPath(urlparse(url).path).name.replace("-", " ").strip()
+    # A title without its own number must not take digits from an opaque chapter id.
+    label = title or path_name
+    if not EXTRA_CHAPTER.search(label):
+        match = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![A-Za-z0-9])", label)
+        if not match and label.casefold() in {url.strip().casefold(), path_name.casefold()}:
+            match = re.search(r"(\d+(?:\.\d+)?)", label)
+        if match:
+            return numbered_key(match.group(1))
+    slug = re.sub(r"[^\w.]+", "-", label.casefold()).strip("-._")
+    return slug or "chapter", 0.0
+
+
+def numbered_key(raw: str) -> tuple[str, float]:
+    whole, dot, decimal = raw.partition(".")
+    return f"{whole.lstrip('0') or '0'}{dot}{decimal}", decimal_to_float(raw)
+
+
+def separate_restarted_seasons(
+    chapters: list[dict[str, object]],
+    *,
+    group_by: str | None = None,
+) -> list[dict[str, object]]:
+    """Give a season its own keys when its numbering starts over.
+
+    Season 2 chapter 5 becomes ``S2-5`` only if an earlier season also has a
+    chapter 5. Series that keep counting across seasons keep their plain numbers.
+    """
+    seasons: dict[int, dict[object, set[float]]] = {}
+    labelled: list[tuple[dict[str, object], int | None]] = []
+    for chapter in chapters:
+        key = str(chapter["chapter_key"])
+        if not re.fullmatch(r"\d+(?:\.\d+)?", key):
+            labelled.append((chapter, None))
+            continue
+        match = SEASON_NUMBER.search(str(chapter.get("title") or ""))
+        season = int(match.group(1)) if match else 1
+        labelled.append((chapter, season))
+        group = chapter.get(group_by) if group_by else None
+        seasons.setdefault(season, {}).setdefault(group, set()).add(float(key))
+
+    offsets: dict[int, float] = {}
+    earlier: dict[object, set[float]] = {}
+    highest = 0.0
+    for season in sorted(seasons):
+        groups = seasons[season]
+        top = max(max(numbers) for numbers in groups.values())
+        if any(numbers & earlier.get(group, set()) for group, numbers in groups.items()):
+            offsets[season] = float(int(highest))
+            highest = offsets[season] + top
+        else:
+            highest = max(highest, top)
+        for group, numbers in groups.items():
+            earlier.setdefault(group, set()).update(numbers)
+    if not offsets:
+        return chapters
+
+    separated: list[dict[str, object]] = []
+    for chapter, season in labelled:
+        if season in offsets:
+            chapter = {
+                **chapter,
+                "chapter_key": f"S{season}-{chapter['chapter_key']}",
+                "sort_key": offsets[season] + float(str(chapter["chapter_key"])),
+            }
+        separated.append(chapter)
+    return sorted(
+        separated,
+        key=lambda item: (float(item.get("sort_key") or 0), str(item.get("url") or "")),
+    )
 
 
 def normalize_url(url: str) -> str:
@@ -2983,17 +3264,27 @@ def extension_from_url(url: str) -> str:
     return "jpg"
 
 
-def extension_from_content_type(content_type: str, fallback: str) -> str:
-    lowered = content_type.lower().split(";")[0].strip()
-    mapping = {
-        "image/jpeg": "jpg",
-        "image/jpg": "jpg",
-        "image/png": "png",
-        "image/webp": "webp",
-        "image/avif": "avif",
-        "image/gif": "gif",
-    }
-    return mapping.get(lowered, fallback)
+def image_extension(content: bytes) -> str | None:
+    """Identify an image from its first bytes, or return None if it is not one."""
+    if content.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "webp"
+    if content[4:8] == b"ftyp":
+        brands = content[8:40]
+        if b"avif" in brands or b"avis" in brands:
+            return "avif"
+        if any(brand in brands for brand in (b"heic", b"heix", b"mif1", b"msf1")):
+            return "heic"
+    if content.startswith((b"\xff\x0a", b"\x00\x00\x00\x0cJXL \r\n\x87\n")):
+        return "jxl"
+    if content.startswith(b"BM"):
+        return "bmp"
+    return None
 
 
 def decimal_to_float(value: str) -> float:

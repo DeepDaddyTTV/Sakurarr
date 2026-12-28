@@ -113,7 +113,7 @@ def test_real_download_path_adds_metadata_before_placement_without_changing_page
     series = database.create_series({"title": "Moon Hero Alternate", "folder": "Moon Hero Alternate", "source_url": "https://example.com/series", "check_interval_minutes": 60})
     database.set_setting("default_naming_format", "{SeriesName} - Ch. {ChapterNumberPadded}")
     chapter = database.upsert_chapters(series["id"], [{"url": "https://example.com/chapter-10.5", "title": "Moon Hero Alternate Chapter 10.5", "chapter_key": "10.5", "sort_key": 10.5}], "pending")[0]
-    images = [b"first-page-original-bytes", b"second-page-original-bytes"]
+    images = [b"\x89PNG\r\n\x1a\nfirst-page-original-bytes", b"\x89PNG\r\n\x1a\nsecond-page-original-bytes"]
     monkeypatch.setattr(scraper, "discover_page_images", AsyncMock(return_value=[{"url": "https://example.com/1"}, {"url": "https://example.com/2"}]))
     monkeypatch.setattr(scraper, "fetch_bytes", AsyncMock(side_effect=[(x, "image/png") for x in images]))
     downloader = MangaDownloader(database, library_roots=[tmp_path / "manga"], work_dir=tmp_path / "work", request_delay=0, identities=registry(tmp_path))

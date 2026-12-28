@@ -24,6 +24,10 @@ MAX_IMPORT_BYTES = 5 * 1024 * 1024
 MAX_IMPORT_ENTRIES = 2500
 
 
+class NoTitlesFound(ValueError):
+    pass
+
+
 def normalize_title_key(value: Any) -> str:
     normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return "".join(character for character in normalized if character.isalnum())
@@ -106,6 +110,17 @@ def _walk_json(payload: Any, provider: str) -> list[dict[str, Any]]:
     # Handle AniList API responses and the common Atsumaru export envelopes.
     data = payload.get("data")
     if isinstance(data, dict):
+        collection = data.get("MediaListCollection")
+        if isinstance(collection, dict):
+            groups = collection.get("lists")
+            return [
+                entry
+                for group in (groups if isinstance(groups, list) else [])
+                if isinstance(group, dict)
+                for item in group.get("entries") or []
+                if isinstance(item, dict)
+                if (entry := _entry(item, provider))
+            ]
         user = data.get("User") or data.get("user")
         if isinstance(user, dict):
             lists = user.get("mediaList") or user.get("mangaList") or []
@@ -165,7 +180,7 @@ def parse_reading_list(contents: str, filename: str, provider: str = "") -> list
         unique.setdefault(normalize_title_key(entry["title"]), entry)
     entries = list(unique.values())
     if not entries:
-        raise ValueError("No manga titles were found. Upload a supported CSV, JSON, or XML reading-list export.")
+        raise NoTitlesFound("No manga titles were found. Upload a supported CSV, JSON, or XML reading-list export.")
     if len(entries) > MAX_IMPORT_ENTRIES:
         raise ValueError(f"Reading lists are limited to {MAX_IMPORT_ENTRIES} titles per import.")
     return entries

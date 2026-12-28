@@ -126,14 +126,22 @@ def canonical_chapter(series: dict[str, Any], chapter: dict[str, Any]) -> dict[s
     return resolved
 
 
+def comic_volume_and_number(chapter_key: Any) -> tuple[str, str]:
+    """Readers expect plain numbers, so season 2 chapter 5 becomes volume 2, number 5."""
+    key = str(chapter_key or "").strip()
+    match = re.fullmatch(r"S(\d+)-(.+)", key)
+    return (match.group(1), match.group(2)) if match else ("", key)
+
+
 def comic_info(series: dict[str, Any], chapter: dict[str, Any], page_count: int) -> bytes:
     """Standard metadata travels inside the archive; page bytes stay untouched."""
     root = ET.Element("ComicInfo")
-    number = str(chapter.get("chapter_key") or "").strip()
+    volume, number = comic_volume_and_number(chapter.get("chapter_key"))
     fields = {
         "Title": str(chapter.get("display_title") or "").strip() or (f"Chapter {number}" if number else "Chapter"),
         "Series": str(series.get("title") or "Manga"),
         "Number": number,
+        "Volume": volume,
         "Writer": ", ".join(series.get("writers") or []),
         "Penciller": ", ".join(series.get("artists") or []),
         "Web": str(chapter.get("source_url") or series.get("source_url") or ""),

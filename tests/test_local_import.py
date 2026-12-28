@@ -62,7 +62,7 @@ def test_import_renaming_rejects_collision_before_renaming_anything(
     folder = root / "Manga" / "Example"
     folder.mkdir(parents=True)
     source = folder / "Chapter 1.cbz"
-    target = folder / "Example Chapter 0001.cbz"
+    target = folder / "Example.cbz"
     make_cbz(source)
     make_cbz(target)
     database = Store(tmp_path / "app.db")
@@ -73,7 +73,7 @@ def test_import_renaming_rejects_collision_before_renaming_anything(
         asyncio.run(main.import_local_series(main.LocalSeriesImport(
             folder_path=str(folder),
             title="Example",
-            naming_format="{SeriesName} Chapter {ChapterNumberPadded}",
+            naming_format="{SeriesName}",
             rename_files=True,
         )))
 

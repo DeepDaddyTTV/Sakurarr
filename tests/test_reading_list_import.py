@@ -78,7 +78,7 @@ def test_reading_list_import_is_paused_and_backup_round_trips(tmp_path: Path, mo
 
     configured = asyncio.run(main.update_series(series["id"], main.SeriesUpdate(
         title="Blue Exorcist",
-        source_url="https://mangadex.org/title/example/blue-exorcist",
+        source_url="https://weebcentral.com/title/example/blue-exorcist",
         enabled=False,
         local_only=False,
     )))
