@@ -1,0 +1,29 @@
+---
+description: See what is missing, what is downloading and what happened before.
+---
+Three pages follow a chapter from missing to done, across the whole library.
+
+## Wanted
+
+**Wanted** lists every monitored chapter that has no file, with the reason.
+
+{% include shot.html name="wanted" alt="Wanted, a table of missing chapters with a reason for each one." %}
+
+- Press the arrow beside a chapter to download it now.
+- Press the cross to stop monitoring it.
+- Tick several chapters to use **Download** or **Unmonitor** in the toolbar.
+- **Retry all** queues everything the filter shows.
+
+## Queue
+
+**Queue** shows the chapter downloading now, with its pages, and the ones waiting. One chapter downloads at a time, and series take turns, so a long series does not hold up the others.
+
+{% include shot.html name="queue" alt="Queue, with one chapter downloading at 14 of 27 pages and two waiting." %}
+
+The cross removes a chapter from the queue, even while it is downloading. It stays in **Wanted** until you download it or stop monitoring it. The queue continues after a restart.
+
+## History
+
+**History** lists downloads and problems, newest first. The filter shows **Main events**, **Downloads**, **Problems** or **Everything**. **History** on a series page shows only that series.
+
+The latest 10,000 entries are kept.

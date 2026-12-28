@@ -1,0 +1,66 @@
+---
+description: What to check when a series, a download or the app itself stops.
+---
+Start with **System**. **Health** lists what needs attention, with the reason.
+
+## A series cannot be checked
+
+The series page shows **The last check failed** and the reason. The site may be down, may have moved, or may be blocking the request.
+
+1. Open the series on the site in your browser. If it does not open there either, wait and try again.
+2. If the address changed, press **Change source** and paste the new one.
+3. If the site no longer works, choose a different source, or add a [backup source](sources.html#backup-sources).
+
+## A chapter failed
+
+1. Open **Wanted** and read the reason.
+2. Press the arrow beside the chapter to try again.
+
+Failed chapters are not tried again by themselves. If the reason says that the site sent something other than an image, wait a while first.
+
+## New chapters do not download
+
+- Is the series monitored? Its page should say **Monitored**.
+- Is the chapter monitored? If it says **Not chosen**, press its bookmark.
+- Did the check run? **System** shows the last run and the next one, under **Tasks**.
+- Did you remove it from the queue? Then it waits in **Wanted**.
+
+## A folder cannot be found, or Sakurarr cannot save to it
+
+- Check that the drive is connected, and that the folder is under `volumes` in `compose.yaml`.
+- Check that every folder in `LIBRARY_DIRS` is also under `volumes`.
+- If you set `user`, check that this user can write to the folder.
+
+## Files are missing from disk
+
+Sakurarr lists the chapters as downloaded, but cannot find the files. If a drive was disconnected, connect it again. If the files are gone, use the arrows beside each chapter to download it again.
+
+## The wrong chapters are listed
+
+The source may be a different series with a similar name.
+
+1. Press **Edit**, correct the **Source**, and save.
+2. Press **Edit** again, then **Clear chapter list and rescan**.
+
+Your files stay on disk unless you tick the box to delete them.
+
+## You cannot sign in
+
+- After 10 wrong passwords, wait 5 minutes.
+- To set a new password, see [Sign-in](sign-in.html#change-or-reset-the-password).
+
+## Sakurarr does not start
+
+Read the last lines of its log:
+
+```
+docker compose logs --tail 50
+```
+
+- **Set both AUTH_USERNAME and AUTH_PASSWORD, or neither.** Add the one that is missing.
+- **exec format error:** the computer is not a 64-bit Intel or AMD one.
+- **port is already allocated:** another app uses the port. [Change the left number](docker-settings.html#port).
+
+## Still stuck
+
+[Open an issue on GitHub](https://github.com/DeepDaddyTTV/Sakurarr/issues). Say which version you use, what you did and what the message says. Leave out passwords and private addresses.

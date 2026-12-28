@@ -1,0 +1,14 @@
+title: Sakurarr
+description: Manga in bloom. Watches manga and manhwa sites and saves new chapters as CBZ files.
+url: https://deepdaddyttv.github.io
+baseurl: /Sakurarr
+repo: https://github.com/DeepDaddyTTV/Sakurarr
+app_version: 2.9.0
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+exclude: [README.md, .gitignore]
+defaults:
+  - scope: { path: "", type: pages }
+    values: { layout: page }

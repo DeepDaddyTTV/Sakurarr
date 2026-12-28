@@ -1,0 +1,58 @@
+---
+description: The addresses scripts can use to read and change the library.
+---
+Everything the app does goes through these addresses, and scripts can use them too. Answers are JSON. The API can change between versions, so check your scripts after an update.
+
+If [sign-in](sign-in.html) is on, send the username and password with Basic Auth:
+
+```
+curl -u your-name http://localhost:18080/api/wanted
+```
+
+## Status
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/status` | Counts for missing, queued and health, and the version |
+| `GET /api/system` | Health in full, the last and next check, and folders |
+| `POST /api/system/scan` | Check every monitored series now |
+
+## Series
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/series` | List every series |
+| `POST /api/series` | Add a series |
+| `PUT /api/series/{id}` | Change a series |
+| `DELETE /api/series/{id}` | Delete a series. The CBZ files stay on disk |
+| `GET /api/series/{id}/chapters` | List its chapters |
+| `POST /api/series/{id}/check` | Look for new chapters |
+| `POST /api/series/{id}/download-missing` | Queue its monitored chapters without a file |
+| `POST /api/series/{id}/enabled` | Monitor it or stop, with `{"enabled": true}` |
+| `POST /api/series/{id}/reset` | Clear the chapter list and scan again |
+
+> `reset` with `{"delete_files": true}` deletes the CBZ files of the series.
+{: .warning }
+
+## Chapters and queue
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/wanted` | Monitored chapters without a file |
+| `GET /api/queue` | What is downloading and waiting |
+| `POST /api/chapters/queue` | Queue chapters, with `{"chapter_ids": [1, 2]}` |
+| `POST /api/chapters/monitor` | Monitor chapters, with `{"chapter_ids": [1, 2], "monitored": true}` |
+| `POST /api/queue/remove` | Remove chapters from the queue, with `{"chapter_ids": [1, 2]}` |
+| `POST /api/chapters/{id}/retry` | Download one chapter. Add `?replace_file=true` to replace its file |
+| `GET /api/chapters/{id}/file` | Get the CBZ file |
+| `GET /api/events` | History |
+
+## Search and settings
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/discover?query=…` | Search the sites for a title |
+| `GET /api/settings` | Read the settings |
+| `POST /api/settings` | Change the settings |
+| `GET /api/library/export` | Get a backup |
+| `POST /api/library/import` | Restore a backup. This replaces the whole library |

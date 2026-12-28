@@ -1,0 +1,47 @@
+---
+description: Every folder, port and environment variable Sakurarr reads.
+---
+These are set in `compose.yaml`. Run `docker compose up -d` after a change.
+
+## Library folders
+
+`LIBRARY_DIRS` lists the folders you can choose as a root folder, with commas between them. Each one also needs a line under `volumes`:
+
+```yaml
+    volumes:
+      - ./data:/data
+      - /srv/manga:/manga
+      - /srv/manhwa:/manhwa
+    environment:
+      LIBRARY_DIRS: "/manga,/manhwa"
+```
+
+If a folder is called `manga`, `manhwa` or `manhua`, **Add new** picks it by itself for that type.
+
+## Environment variables
+
+| Name | What it does | Default |
+| --- | --- | --- |
+| `LIBRARY_DIRS` | Library folders, with commas between them | `/manga` |
+| `LIBRARY_DIR` | One library folder. Used only when `LIBRARY_DIRS` is not set | `/manga` |
+| `DATA_DIR` | Where the database and backups are kept | `/data` |
+| `WORK_DIR` | Where pages are kept while a chapter is put together | `/data/work` |
+| `AUTH_USERNAME`, `AUTH_PASSWORD` | Turn on the [sign-in](sign-in.html). Set both or neither | Off |
+| `TCB_REQUEST_DELAY` | Seconds to wait between requests to a source, 0.2 at the least | `0.8` |
+| `TCB_SCHEDULER_INTERVAL_HOURS` | How often Sakurarr looks whether the daily check is due | Every 30 seconds |
+| `CANONICAL_IDENTITIES_FILE` | Where the [canonical names](canonical-names.html) file is | `/data/canonical-identities.json` |
+| `TZ` | Time zone of the container. The daily check always uses Eastern time | The image's own |
+
+`TCB_SCHEDULER_INTERVAL_HOURS` does not change when the daily check runs. Set the time in [Settings](settings.html).
+
+## Port
+
+`18080:8080` opens Sakurarr on port 18080. Change the left number to use another port.
+
+## File permissions
+
+The container runs as root unless you say otherwise. To make files belong to your own user, add its user and group number, and make sure that user can write to every folder under `volumes`:
+
+```yaml
+    user: "1000:1000"
+```

@@ -1,0 +1,25 @@
+- group: Getting started
+  pages:
+    - { id: index, title: Home, icon: book }
+    - { id: install, title: Install, icon: download, text: Start Sakurarr with Docker Compose. }
+    - { id: update, title: Update, icon: refresh, text: Move to a new version and keep your library. }
+    - { id: sign-in, title: Sign-in, icon: user, text: Ask for a username and password. }
+- group: Using the app
+  pages:
+    - { id: add-a-series, title: Add a series, icon: search, text: Search by title or paste a link. }
+    - { id: library-import, title: Library import, icon: folder, text: Bring in folders and reading lists. }
+    - { id: library, title: Series, icon: series, text: Read the library and each series page. }
+    - { id: monitoring, title: Monitoring, icon: bookmark, text: Choose what downloads by itself. }
+    - { id: wanted-and-queue, title: "Wanted, queue and history", icon: warn, text: "See what is missing, waiting and done." }
+    - { id: sources, title: Sources, icon: globe, text: The 31 sites Sakurarr can read. }
+- group: Settings
+  pages:
+    - { id: settings, title: Settings, icon: settings, text: "Metadata, the daily check, readers and theme." }
+    - { id: naming, title: Naming formats, icon: edit, text: Decide what the CBZ files are called. }
+    - { id: docker-settings, title: Docker settings, icon: disk, text: "Folders, ports and environment variables." }
+    - { id: canonical-names, title: Canonical names, icon: file, text: Fix series names and credits in new files. }
+- group: Fixing problems
+  pages:
+    - { id: backups, title: Backups, icon: history, text: Save the library and restore it. }
+    - { id: troubleshooting, title: Troubleshooting, icon: system, text: What to check when something stops. }
+    - { id: api, title: API, icon: link, text: Use Sakurarr from scripts. }

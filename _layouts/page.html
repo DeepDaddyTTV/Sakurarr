@@ -1,0 +1,61 @@
+{%- assign id = page.name | split: "." | first -%}
+{%- assign base = "" -%}{%- if id == "404" -%}{%- assign base = site.baseurl | append: "/" -%}{%- endif -%}
+{%- assign title = page.title -%}{%- assign all = "" | split: "" -%}
+{%- for group in site.data.nav -%}{%- for item in group.pages -%}{%- assign all = all | push: item -%}{%- if item.id == id -%}{%- assign title = title | default: item.title -%}{%- assign position = all.size | minus: 1 -%}{%- endif -%}{%- endfor -%}{%- endfor -%}
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if id == "index" %}Sakurarr wiki{% else %}{{ title }} - Sakurarr wiki{% endif %}</title>
+<meta name="description" content="{{ page.description | default: site.description }}">
+<meta property="og:title" content="{% if id == "index" %}Sakurarr wiki{% else %}{{ title }} - Sakurarr wiki{% endif %}">
+<meta property="og:description" content="{{ page.description | default: site.description }}">
+<meta property="og:image" content="{{ site.url }}{{ site.baseurl }}/assets/img/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="{{ base }}assets/img/favicon.svg">
+<link rel="preload" href="{{ base }}assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ base }}assets/style.css">
+<script>try { if (localStorage.getItem("sakurarr-wiki-theme") === "light") document.documentElement.dataset.theme = "light"; } catch {}</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the page</a>
+<header class="hd">
+  <button class="ib ham" type="button" id="menuButton" aria-label="Menu" aria-expanded="false" aria-controls="menu">{% include icon.html name="menu" px=22 %}</button>
+  <a class="brand" href="{{ base }}index.html">{% include mark.html px=32 %}<span>Sakurarr</span></a>
+  <div class="hs" role="search">{% include icon.html name="search" %}<input id="search" type="search" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" data-index="{{ base }}search.json" data-base="{{ base }}"><div class="found" id="found" hidden></div></div>
+  <button class="ib end" type="button" id="theme" aria-label="Switch between dark and light" title="Switch between dark and light">{% include icon.html name="sun" px=20 %}</button>
+</header>
+<div class="main">
+  <nav class="nav" id="menu" aria-label="Wiki pages">
+    {%- for group in site.data.nav %}
+    <span class="g">{{ group.group }}</span>
+    {%- for item in group.pages %}
+    <a href="{{ base }}{{ item.id }}.html"{% if item.id == id %} class="on" aria-current="page"{% endif %}>{% include icon.html name=item.icon %}<span>{{ item.title }}</span></a>
+    {%- endfor %}{% endfor %}
+    <hr>
+    <a href="{{ site.repo }}">{% include icon.html name="link" %}<span>GitHub</span></a>
+    <a href="{{ site.repo }}/blob/dev/CHANGELOG.md">{% include icon.html name="history" %}<span>Changelog</span></a>
+    <p class="ver">Written for version {{ site.app_version }}</p>
+  </nav>
+  <div class="shade" id="shade"></div>
+  <main id="content" class="{% if id == "index" %}home{% else %}doc{% endif %}">
+    <article>
+      {%- unless id == "index" %}<h1>{{ title }}</h1>{% endunless %}
+      {{ content }}
+      {%- if position and id != "index" %}
+      {%- assign before = position | minus: 1 -%}{%- assign after = position | plus: 1 %}
+      <div class="turn">
+        {%- if before > 0 %}<a href="{{ base }}{{ all[before].id }}.html"><small>Previous</small>{{ all[before].title }}</a>{% endif %}
+        {%- if after < all.size %}<a class="next" href="{{ base }}{{ all[after].id }}.html"><small>Next</small>{{ all[after].title }}</a>{% endif %}
+      </div>
+      <p class="edit"><a href="{{ site.repo }}/edit/gh-pages/{{ page.name }}">Edit this page on GitHub</a></p>
+      {%- endif %}
+    </article>
+    {% unless id == "index" %}<aside class="toc" id="toc" aria-label="On this page" hidden></aside>{% endunless %}
+  </main>
+</div>
+<dialog class="zoom" id="zoom" aria-label="Screenshot"><button class="ib" type="button" aria-label="Close">{% include icon.html name="close" px=22 %}</button><img alt=""></dialog>
+<script src="{{ base }}assets/wiki.js"></script>
+</body>
+</html>

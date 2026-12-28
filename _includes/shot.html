@@ -1,0 +1,5 @@
+<figure class="shot{% if include.phone %} phone{% endif %}">
+<a class="dark" href="{{ include.base }}assets/img/{{ include.name }}-dark.webp" data-zoom><img src="{{ include.base }}assets/img/{{ include.name }}-dark.webp" width="{{ include.w | default: 1200 }}" height="{{ include.h | default: 750 }}" alt="{{ include.alt }}" loading="lazy"></a>
+<a class="light" href="{{ include.base }}assets/img/{{ include.name }}-light.webp" data-zoom><img src="{{ include.base }}assets/img/{{ include.name }}-light.webp" width="{{ include.w | default: 1200 }}" height="{{ include.h | default: 750 }}" alt="{{ include.alt }}" loading="lazy"></a>
+{% if include.caption %}<figcaption>{{ include.caption }}</figcaption>{% endif %}
+</figure>

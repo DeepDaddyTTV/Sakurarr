@@ -1,0 +1,12 @@
+---
+layout: null
+---
+[
+{%- assign first = true -%}
+{%- for group in site.data.nav -%}{%- for item in group.pages -%}
+{%- assign file = item.id | append: ".md" -%}
+{%- assign match = site.pages | where: "name", file | first -%}
+{%- if match -%}{%- unless first -%},{%- endunless -%}{%- assign first = false %}
+{"id": {{ item.id | jsonify }}, "title": {{ item.title | jsonify }}, "text": {{ match.content | markdownify | jsonify }}}
+{%- endif -%}{%- endfor -%}{%- endfor %}
+]
