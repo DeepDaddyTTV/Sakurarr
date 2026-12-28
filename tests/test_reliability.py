@@ -73,6 +73,8 @@ def request(method: str, path: str, **options: object) -> httpx.Response:
             response = await client.request(method, path, **options)
         while main.background_tasks:
             await asyncio.gather(*main.background_tasks, return_exceptions=True)
+            # Lets a task that has just ended leave the set.
+            await asyncio.sleep(0)
         return response
 
     return asyncio.run(send())
