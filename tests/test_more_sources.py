@@ -112,7 +112,7 @@ class OmegaTests(unittest.TestCase):
 BOOK = """
 <nav><a href="/category/9-lolicon">Lolicon</a></nav>
 <h1 id="book-title">Example Book</h1><a href="/category/34-adult">Adult</a>%s
-<select id="preview-chapter"><option data-read="/reader/12-example-book/117089/page-1">Chapter 1 - Part 7</option></select>
+<select id="preview-chapter"><option data-read="/reader/12-example-book/117089/page-1">Chapter 1 - Part 7 (latest)</option></select>
 """
 
 
@@ -126,7 +126,7 @@ class HentaiHereTests(unittest.TestCase):
             with patch.object(scraper, "fetch_html", AsyncMock(side_effect=lambda url: pages[url])):
                 url, chapters = run(scraper.discover_chapters(link))
             self.assertEqual(url, "https://hentaihere.com/doujinshi/12-example-book")
-            self.assertEqual([c["chapter_key"] for c in chapters], ["1"])
+            self.assertEqual([(c["chapter_key"], c["title"]) for c in chapters], [("1", "Chapter 1 - Part 7")])
 
     def test_works_labelled_as_sexualizing_minors_are_refused(self) -> None:
         html = BOOK % '<a href="/category/9-lolicon">Lolicon</a>'

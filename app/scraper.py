@@ -2238,7 +2238,9 @@ def parse_hentaihere_chapter_links(html: str, base_url: str) -> list[dict[str, o
     found: dict[str, ChapterLink] = {}
     for option in BeautifulSoup(html, "lxml").select("#preview-chapter option[data-read]"):
         url = normalize_url(urljoin(base_url, str(option["data-read"]).strip()))
-        title = " ".join(option.get_text(" ", strip=True).split()) or "Chapter 1"
+        # The newest chapter's label ends in "(latest)", which stops being true at the next one.
+        label = " ".join(option.get_text(" ", strip=True).split())
+        title = re.sub(r"\s*\(latest\)$", "", label, flags=re.IGNORECASE) or "Chapter 1"
         chapter_key, sort_key = parse_chapter_key(title, title)
         found[url] = ChapterLink(url, title, chapter_key, sort_key)
     return [link.__dict__ for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))]
