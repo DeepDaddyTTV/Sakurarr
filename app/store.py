@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .scraper import is_nsfw_source
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -84,6 +86,21 @@ def normalize_backup_source_urls(value: Any) -> list[str]:
 
 def serialize_backup_source_urls(value: Any) -> str:
     return json.dumps(normalize_backup_source_urls(value), separators=(",", ":"))
+
+
+def mark_nsfw(series: dict[str, Any]) -> dict[str, Any]:
+    """Turn what the catalog said, the sites and the person's own choice into one answer."""
+    urls = (series["source_url"], *series["backup_source_urls"])
+    series["nsfw_detected"] = bool(series["nsfw"]) or any(is_nsfw_source(url) for url in urls if url)
+    choice = series["nsfw_choice"]
+    series["nsfw"] = series["nsfw_detected"] if choice == "auto" else choice == "yes"
+    return series
+
+
+def leave_out(column: str, series_ids: Iterable[int]) -> str:
+    """A condition that skips these series. Rows without a series stay."""
+    ids = ",".join(str(int(item)) for item in series_ids)
+    return f"({column} IS NULL OR {column} NOT IN ({ids}))" if ids else "1 = 1"
 
 
 def canonical_chapter_key(value: Any) -> str:
@@ -255,6 +272,10 @@ class Store:
             self._ensure_column("series", "publication_status", "TEXT")
             self._ensure_column("series", "comic_type", "TEXT")
             self._ensure_column("series", "metadata_checked_at", "TEXT")
+            self._ensure_column("series", "nsfw_choice", "TEXT NOT NULL DEFAULT 'auto'")
+            if self._ensure_column("series", "nsfw", "INTEGER NOT NULL DEFAULT 0"):
+                # Ask the catalogs again now instead of when the week is over.
+                self._conn.execute("UPDATE series SET metadata_checked_at = NULL")
             self._ensure_column("chapters", "file_size", "INTEGER")
             if self._ensure_column("chapters", "monitored", "INTEGER"):
                 self._clear_errors_of_replaced_sources()
@@ -311,7 +332,14 @@ class Store:
     def _with_revision(self, series: dict[str, Any]) -> dict[str, Any]:
         revision = self._chapter_revisions.get(int(series["id"]), 0)
         series["chapters_revision"] = f"{self._revision_epoch}-{revision}"
-        return series
+        return mark_nsfw(series)
+
+    def nsfw_series_ids(self) -> set[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, source_url, backup_source_urls, nsfw, nsfw_choice FROM series"
+            ).fetchall()
+        return {int(row["id"]) for row in rows if mark_nsfw(self._row_to_dict(row))["nsfw"]}
 
     def _prune_events(self) -> None:
         self._conn.execute(
@@ -351,9 +379,9 @@ class Store:
                     poster_image_url, backup_source_urls, metadata_provider,
                     metadata_provider_override, metadata_id, metadata_title,
                     metadata_url, metadata_chapter_count, preferred_translator, local_only,
-                    reading_list_data
+                    reading_list_data, nsfw_choice
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload["title"],
@@ -375,6 +403,7 @@ class Store:
                     payload.get("preferred_translator") or "auto",
                     1 if payload.get("local_only", False) else 0,
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
+                    payload.get("nsfw_choice") or "auto",
                 ),
             )
             series_id = int(cur.lastrowid)
@@ -405,7 +434,8 @@ class Store:
                     metadata_chapter_count = ?,
                     preferred_translator = ?,
                     local_only = ?,
-                    reading_list_data = ?
+                    reading_list_data = ?,
+                    nsfw_choice = ?
                 WHERE id = ?
                 """,
                 (
@@ -428,6 +458,7 @@ class Store:
                     payload.get("preferred_translator") or "auto",
                     1 if payload.get("local_only", False) else 0,
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
+                    payload.get("nsfw_choice") or "auto",
                     series_id,
                 ),
             )
@@ -703,10 +734,10 @@ class Store:
             ).fetchall()
         return [int(row[0]) for row in rows]
 
-    def chapter_status_counts(self) -> dict[str, int]:
+    def chapter_status_counts(self, *, without: Iterable[int] = ()) -> dict[str, int]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) FROM chapters GROUP BY status"
+                f"SELECT status, COUNT(*) FROM chapters WHERE {leave_out('series_id', without)} GROUP BY status"
             ).fetchall()
         return {str(row[0]): int(row[1]) for row in rows}
 
@@ -989,6 +1020,7 @@ class Store:
         *,
         series_id: int | None = None,
         limit: int | None = None,
+        without: Iterable[int] = (),
     ) -> list[dict[str, Any]]:
         clean_statuses = tuple(str(status).strip().lower() for status in statuses if str(status).strip())
         if not clean_statuses:
@@ -1002,7 +1034,7 @@ class Store:
                 s.source_url AS series_source_url
             FROM chapters c
             JOIN series s ON s.id = c.series_id
-            WHERE c.status IN ({placeholders})
+            WHERE c.status IN ({placeholders}) AND {leave_out("c.series_id", without)}
         """
         params: list[Any] = [*clean_statuses]
         if series_id is not None:
@@ -1159,16 +1191,17 @@ class Store:
             self._touch_chapter(chapter_id)
             return bool(cur.rowcount)
 
-    def list_wanted(self) -> list[dict[str, Any]]:
+    def list_wanted(self, *, without: Iterable[int] = ()) -> list[dict[str, Any]]:
         """Every monitored chapter without a file, across the library."""
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT c.*, s.title AS series_title, s.enabled AS series_enabled,
                        s.source_url AS series_source_url, s.local_only AS local_only
                 FROM chapters c
                 JOIN series s ON s.id = c.series_id
                 WHERE c.monitored = 1 AND c.status IN ('failed', 'skipped')
+                    AND {leave_out('c.series_id', without)}
                 ORDER BY s.title COLLATE NOCASE, c.sort_key DESC, c.id
                 """
             ).fetchall()
@@ -1186,22 +1219,22 @@ class Store:
             ).fetchall()
         return {int(row[0]): int(row[1]) for row in rows}
 
-    def library_counts(self, being_read: int = 0) -> dict[str, int]:
+    def library_counts(self, being_read: int = 0, *, without: Iterable[int] = ()) -> dict[str, int]:
         """Numbers for the menu badges. Nothing is missing yet from a series whose files are being read."""
         with self._lock:
             row = self._conn.execute(
-                """
+                f"""
                 SELECT
                     COALESCE(SUM(monitored = 1 AND status IN ('failed', 'skipped')), 0) AS wanted,
                     COALESCE(SUM(status IN ('pending', 'downloading')), 0) AS queue
                 FROM chapters
-                WHERE series_id != ?
+                WHERE series_id != ? AND {leave_out("series_id", without)}
                 """,
                 (being_read,),
             ).fetchone()
         return {"wanted": int(row["wanted"]), "queue": int(row["queue"])}
 
-    def set_publication_info(self, series_id: int, status: str, comic_type: str) -> None:
+    def set_publication_info(self, series_id: int, status: str, comic_type: str, nsfw: bool | None = None) -> None:
         """Save catalog details, keeping the last known ones when a lookup has none."""
         with self._lock, self._conn:
             self._conn.execute(
@@ -1209,10 +1242,11 @@ class Store:
                 UPDATE series
                 SET publication_status = COALESCE(NULLIF(?, ''), publication_status),
                     comic_type = COALESCE(NULLIF(?, ''), comic_type),
+                    nsfw = COALESCE(?, nsfw),
                     metadata_checked_at = ?
                 WHERE id = ?
                 """,
-                (status, comic_type, utc_now(), series_id),
+                (status, comic_type, None if nsfw is None else int(nsfw), utc_now(), series_id),
             )
 
     def clear_publication_info(self, series_id: int) -> None:
@@ -1221,7 +1255,7 @@ class Store:
             self._conn.execute(
                 """
                 UPDATE series
-                SET publication_status = NULL, comic_type = NULL, metadata_checked_at = NULL
+                SET publication_status = NULL, comic_type = NULL, nsfw = 0, metadata_checked_at = NULL
                 WHERE id = ?
                 """,
                 (series_id,),
@@ -1390,9 +1424,9 @@ class Store:
                         backup_source_urls, metadata_provider, metadata_provider_override,
                         metadata_id, metadata_title, metadata_url, metadata_chapter_count,
                         preferred_translator, local_only, reading_list_data,
-                        publication_status, comic_type
+                        publication_status, comic_type, nsfw, nsfw_choice
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1421,6 +1455,8 @@ class Store:
                             json.dumps(row.get("reading_list_data"), separators=(",", ":")) if row.get("reading_list_data") else None,
                             row.get("publication_status"),
                             row.get("comic_type"),
+                            1 if row["nsfw"] else 0,
+                            row["nsfw_choice"],
                         )
                         for row in snapshot["series"]
                     ],
@@ -1507,8 +1543,9 @@ class Store:
         *,
         kind: str = "all",
         before_id: int | None = None,
+        without: Iterable[int] = (),
     ) -> list[dict[str, Any]]:
-        conditions = [EVENT_FILTERS[kind]]
+        conditions = [EVENT_FILTERS[kind], leave_out("e.series_id", without)]
         params: list[Any] = []
         if series_id is not None:
             conditions.append("e.series_id = ?")
@@ -1656,6 +1693,8 @@ class Store:
                     "reading_list_data": row.get("reading_list_data") if isinstance(row.get("reading_list_data"), dict) else None,
                     "publication_status": self._optional_compact_text(row.get("publication_status")),
                     "comic_type": self._optional_compact_text(row.get("comic_type")),
+                    "nsfw": self._coerce_bool(row.get("nsfw", False), "Series nsfw"),
+                    "nsfw_choice": row["nsfw_choice"] if row.get("nsfw_choice") in ("yes", "no") else "auto",
                 }
             )
         return normalized

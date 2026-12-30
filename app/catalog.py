@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, unquote, urlparse
 
 from . import scraper
@@ -29,9 +29,18 @@ STATUS_NAMES = {
 }
 COUNTRY_TYPES = {"JP": "Manga", "KR": "Manhwa", "CN": "Manhua", "TW": "Manhua"}
 TYPE_NAMES = {"manga": "Manga", "manhwa": "Manhwa", "manhua": "Manhua", "webtoon": "Manhwa"}
+# Ecchi, mature and smut stay visible: they are not adults only.
+NSFW_GENRES = {"adult", "hentai"}
 DISCOVER_LIMIT = 12
 # AniList allows about 30 requests a minute.
 TITLE_LOOKUP_DELAY = 2.0
+
+
+class PublicationInfo(NamedTuple):
+    status: str
+    comic_type: str
+    # None when the catalog does not say.
+    nsfw: bool | None = None
 
 
 def publication_status(value: object) -> str:
@@ -44,14 +53,14 @@ def comic_type(country: object, format_name: object) -> str:
     return by_country or TYPE_NAMES.get(str(format_name or "").strip().lower(), "")
 
 
-async def publication_info(series_list: Iterable[dict[str, Any]]) -> dict[int, tuple[str, str]]:
-    """Look up (status, type) for each series. One that could not be reached is left out."""
+async def publication_info(series_list: Iterable[dict[str, Any]]) -> dict[int, PublicationInfo]:
+    """Look up the details of each series. One that could not be reached is left out."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for series in series_list:
         provider = str(series.get("metadata_provider") or "anilist").lower()
         groups.setdefault(provider if series.get("metadata_id") else "title", []).append(series)
 
-    found: dict[int, tuple[str, str]] = {}
+    found: dict[int, PublicationInfo] = {}
     anilist = {
         str(series["metadata_id"]): series
         for series in groups.get("anilist", [])
@@ -67,9 +76,10 @@ async def publication_info(series_list: Iterable[dict[str, Any]]) -> dict[int, t
         for series in groups["anilist"]:
             entry = by_id.get(str(series["metadata_id"]))
             if entry:
-                found[int(series["id"])] = (
+                found[int(series["id"])] = PublicationInfo(
                     publication_status(entry.get("status")),
                     comic_type(entry.get("countryOfOrigin"), entry.get("format")),
+                    entry.get("isAdult"),
                 )
 
     lookups = (("mangaupdates", mangaupdates_info), ("atsumaru", atsumaru_info), ("title", title_info))
@@ -82,30 +92,37 @@ async def publication_info(series_list: Iterable[dict[str, Any]]) -> dict[int, t
     return found
 
 
-async def title_info(series: dict[str, Any]) -> tuple[str, str]:
+async def title_info(series: dict[str, Any]) -> PublicationInfo:
     """Series added without a match: trust only an entry with exactly this title."""
     await asyncio.sleep(TITLE_LOOKUP_DELAY)
     for entry in await scraper.search_anilist_catalog(str(series["title"]), limit=5):
         if is_comic(entry) and int(entry.get("match_score") or 0) >= 2:
-            return publication_status(entry.get("status")), comic_type(entry.get("country_of_origin"), entry.get("format"))
-    return "", ""
+            return PublicationInfo(
+                publication_status(entry.get("status")),
+                comic_type(entry.get("country_of_origin"), entry.get("format")),
+                entry.get("nsfw"),
+            )
+    return PublicationInfo("", "")
 
 
-async def mangaupdates_info(series: dict[str, Any]) -> tuple[str, str]:
+async def mangaupdates_info(series: dict[str, Any]) -> PublicationInfo:
     record = await scraper.fetch_json(
         f"{scraper.MANGAUPDATES_API_BASE}/series/{quote(str(series['metadata_id']), safe='')}"
     )
     completed = record.get("completed")
     status = "" if completed is None else ENDED if completed else ONGOING
-    return status, comic_type("", record.get("type"))
+    genres = record.get("genres")
+    names = {str(item.get("genre")).lower() for item in genres if isinstance(item, dict)} if isinstance(genres, list) else None
+    nsfw = None if names is None else bool(names & NSFW_GENRES)
+    return PublicationInfo(status, comic_type("", record.get("type")), nsfw)
 
 
-async def atsumaru_info(series: dict[str, Any]) -> tuple[str, str]:
+async def atsumaru_info(series: dict[str, Any]) -> PublicationInfo:
     matches = await scraper.search_atsumaru_catalog(
         str(series.get("metadata_title") or series["title"]), limit=12
     )
     match = next(item for item in matches if item["id"] == str(series["metadata_id"]))
-    return publication_status(match.get("status")), comic_type("", match.get("format"))
+    return PublicationInfo(publication_status(match.get("status")), comic_type("", match.get("format")))
 
 
 async def discover(query: str, provider: str, library: list[dict[str, Any]]) -> list[dict[str, Any]]:

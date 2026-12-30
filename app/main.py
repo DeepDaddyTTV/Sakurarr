@@ -270,6 +270,7 @@ class SeriesCreate(BaseModel):
     # The Monitor menu. It sets enabled and backfill_existing when given.
     monitor: Literal["all", "new", "none"] | None = None
     local_only: bool = False
+    nsfw_choice: Literal["auto", "yes", "no"] = "auto"
 
     @field_validator("source_url")
     @classmethod
@@ -1241,6 +1242,8 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
     data["folder"] = data["folder"] or data["title"]
     if "poster_image_url" not in payload.model_fields_set:
         data["poster_image_url"] = existing.get("poster_image_url")
+    if "nsfw_choice" not in payload.model_fields_set:
+        data["nsfw_choice"] = existing["nsfw_choice"]
     check_series_settings(data, existing)
     if monitor:
         store.apply_monitor_choice(series_id, monitor)
@@ -1554,22 +1557,30 @@ async def get_chapter_file(chapter_id: int) -> FileResponse:
     )
 
 
+def hidden_series(hide_nsfw: bool) -> set[int]:
+    return store.nsfw_series_ids() if hide_nsfw else set()
+
+
 @app.get("/api/events")
 async def list_events(
     limit: int = 100,
     series_id: int | None = None,
     kind: str = "all",
     before_id: int | None = None,
+    hide_nsfw: bool = False,
 ) -> dict[str, Any]:
     if kind not in EVENT_FILTERS:
         raise HTTPException(status_code=400, detail="Unknown history filter.")
     bounded = max(1, min(limit, 250))
-    return {"events": store.list_events(bounded, series_id=series_id, kind=kind, before_id=before_id)}
+    return {"events": store.list_events(
+        bounded, series_id=series_id, kind=kind, before_id=before_id, without=hidden_series(hide_nsfw)
+    )}
 
 
 @app.get("/api/wanted")
-async def get_wanted() -> dict[str, Any]:
-    return {"chapters": [item for item in store.list_wanted() if item["series_id"] != library_import.reading]}
+async def get_wanted(hide_nsfw: bool = False) -> dict[str, Any]:
+    chapters = store.list_wanted(without=hidden_series(hide_nsfw))
+    return {"chapters": [item for item in chapters if item["series_id"] != library_import.reading]}
 
 
 @app.post("/api/queue/remove")
@@ -1581,12 +1592,12 @@ async def remove_from_queue(payload: QueueRemoval) -> dict[str, Any]:
 
 
 @app.get("/api/status")
-async def get_status() -> dict[str, Any]:
+async def get_status(hide_nsfw: bool = False) -> dict[str, Any]:
     """The small numbers in the menu, cheap enough to ask for every few seconds."""
     problems = await find_problems()
     show_found = folder_setting("show_found_count") == "yes"
     return {
-        **store.library_counts(library_import.reading),
+        **store.library_counts(library_import.reading, without=hidden_series(hide_nsfw)),
         "found": store.count_found_folders() if show_found else 0,
         "health": len(problems),
         "health_level": problems[0]["level"] if problems else "",
@@ -1637,11 +1648,12 @@ async def find_problems(*, fresh: bool = False) -> list[dict[str, Any]]:
 
 
 @app.get("/api/queue")
-async def get_queue(limit: int = 120) -> dict[str, Any]:
+async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]:
+    without = hidden_series(hide_nsfw)
     bounded = max(10, min(limit, 250))
     downloading = [
         decorate_chapter(chapter)
-        for chapter in store.list_queue_items(("downloading",), limit=bounded)
+        for chapter in store.list_queue_items(("downloading",), limit=bounded, without=without)
     ]
     for chapter in downloading:
         chapter_id = int(chapter["id"])
@@ -1649,9 +1661,9 @@ async def get_queue(limit: int = 120) -> dict[str, Any]:
         chapter["removing"] = downloader.is_being_removed(chapter_id)
     pending = [
         decorate_chapter(chapter)
-        for chapter in store.list_queue_items(("pending",), limit=bounded)
+        for chapter in store.list_queue_items(("pending",), limit=bounded, without=without)
     ]
-    counts = store.chapter_status_counts()
+    counts = store.chapter_status_counts(without=without)
     return {
         "downloading": downloading,
         "pending": pending,
@@ -1728,8 +1740,8 @@ async def refresh_publication_info(series_id: int | None = None) -> None:
         if (series_id is None or int(series["id"]) == series_id)
         and not happened_since(series.get("metadata_checked_at"), oldest)
     ]
-    for found_id, (status, comic_type) in (await catalog.publication_info(due)).items():
-        store.set_publication_info(found_id, status, comic_type)
+    for found_id, info in (await catalog.publication_info(due)).items():
+        store.set_publication_info(found_id, *info)
 
 
 def measure_files(chapters: list[tuple[int, str]]) -> list[tuple[int, str, int]]:

@@ -492,6 +492,7 @@ def fetch_anilist_search_with_requests(query: str, limit: int) -> dict[str, obje
                       format
                       status
                       countryOfOrigin
+                      isAdult
                       chapters
                       volumes
                       siteUrl
@@ -545,6 +546,7 @@ def fetch_anilist_entries_with_requests(ids: list[int]) -> list[dict[str, object
                       status
                       format
                       countryOfOrigin
+                      isAdult
                     }
                   }
                 }
@@ -787,6 +789,7 @@ def anilist_catalog_match(item: dict[str, object]) -> dict[str, object]:
         "format": str(item.get("format") or "").strip(),
         "status": str(item.get("status") or "").strip(),
         "country_of_origin": str(item.get("countryOfOrigin") or "").strip(),
+        "nsfw": item.get("isAdult") if isinstance(item.get("isAdult"), bool) else None,
         "chapter_count": item.get("chapters") if isinstance(item.get("chapters"), int) else None,
         "volume_count": item.get("volumes") if isinstance(item.get("volumes"), int) else None,
         "cover_image_url": anilist_cover_url(item),
@@ -3538,6 +3541,16 @@ def detect_provider(url: str) -> str | None:
         if any(site_matches(host, site) for site in group["sites"]):
             return str(group["provider"])
     return None
+
+
+def is_nsfw_source(url: str) -> bool:
+    """Whether everything on this site is adult. Sites with a mix are not marked."""
+    host = clean_host(urlparse(url).netloc)
+    return any(
+        site.get("nsfw") and site_matches(host, site)
+        for group in SUPPORTED_SOURCE_GROUPS
+        for site in group["sites"]
+    )
 
 
 def clean_host(host: str) -> str:
