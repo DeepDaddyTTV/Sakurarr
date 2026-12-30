@@ -7,6 +7,7 @@ import re
 import socket
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from html import unescape
 from pathlib import PurePosixPath
@@ -37,6 +38,16 @@ MANGADEX_API_BASE = "https://api.mangadex.org"
 MANGADEX_COVERS_BASE = "https://uploads.mangadex.org/covers"
 ATSUMARU_BASE = "https://atsu.moe"
 ATSUMARU_CDN_BASE = "https://cdn.atsu.moe"
+OMEGA_BASE = "https://omegascans.org"
+OMEGA_API_BASE = "https://api.omegascans.org"
+NHENTAI_API_BASE = "https://nhentai.net/api/v2"
+NHENTAI_THUMBNAIL_BASE = "https://t1.nhentai.net"
+FOX_READER_ORIGINS = {
+    "mangahere.cc": "https://m.mangahere.cc",
+    "fanfox.net": "https://m.fanfox.net",
+}
+FOX_CHAPTER_PART = re.compile(r"c(\d+(?:\.\d+)?)", re.IGNORECASE)
+MINOR_LABELS = re.compile(r"(?<![a-z])(?:loli|lolis|lolicon|shota|shotas|shotacon|toddlercon)(?![a-z])", re.IGNORECASE)
 MANGADEX_MAX_COVER_FETCH = 100
 MANGADEX_ARTWORK_VARIANT_WORDS = {
     "official",
@@ -158,6 +169,34 @@ ATSUMARU_SITES = (
     {"name": "Atsumaru", "domain": "atsu.moe"},
 )
 
+FOX_SITES = (
+    {"name": "MangaHere", "domain": "mangahere.cc", "url": "https://www.mangahere.cc/"},
+    {"name": "FanFox", "domain": "fanfox.net"},
+)
+
+OMEGA_SITES = (
+    {"name": "Omega Scans", "domain": "omegascans.org", "nsfw": True},
+)
+
+HENTAIHERE_SITES = (
+    {"name": "HentaiHere", "domain": "hentaihere.com", "nsfw": True},
+)
+
+NHENTAI_SITES = (
+    {"name": "nhentai", "domain": "nhentai.net", "nsfw": True},
+)
+
+SEARCHABLE_PROVIDERS = {
+    "wordpress_manga",
+    "webtoon_portal",
+    "kuramanga",
+    "weebcentral",
+    "fox",
+    "omega_scans",
+    "hentaihere",
+    "nhentai",
+}
+
 SUPPORTED_SOURCE_GROUPS = (
     {
         "provider": "tcb",
@@ -203,6 +242,26 @@ SUPPORTED_SOURCE_GROUPS = (
         "provider": "atsumaru",
         "family": "Atsumaru manga catalog and reader API",
         "sites": ATSUMARU_SITES,
+    },
+    {
+        "provider": "fox",
+        "family": "MangaHere and FanFox phone pages",
+        "sites": FOX_SITES,
+    },
+    {
+        "provider": "omega_scans",
+        "family": "Omega Scans API",
+        "sites": OMEGA_SITES,
+    },
+    {
+        "provider": "hentaihere",
+        "family": "HentaiHere HTML",
+        "sites": HENTAIHERE_SITES,
+    },
+    {
+        "provider": "nhentai",
+        "family": "nhentai API",
+        "sites": NHENTAI_SITES,
     },
 )
 
@@ -1165,6 +1224,8 @@ async def extract_series_page_artwork(source_url: str) -> list[str]:
         return []
     if detect_provider(source_url) == "atsumaru":
         return await atsumaru_posters(source_url)
+    if detect_provider(source_url) in {"fox", "omega_scans", "hentaihere", "nhentai"}:
+        return await catalog_covers(source_url)
 
     html = await fetch_html(source_url)
     soup = BeautifulSoup(html, "lxml")
@@ -1489,7 +1550,6 @@ async def search_supported_series(query: str, limit: int = 12) -> list[dict[str,
     if len(cleaned) < 2:
         return []
 
-    searchable_providers = {"wordpress_manga", "webtoon_portal", "kuramanga", "weebcentral"}
     semaphore = asyncio.Semaphore(6)
 
     async def run_site_search(group: dict[str, object], site: dict[str, object]) -> list[SourceSearchCandidate]:
@@ -1507,7 +1567,7 @@ async def search_supported_series(query: str, limit: int = 12) -> list[dict[str,
     searchable_sites = [
         (group, site)
         for group in SUPPORTED_SOURCE_GROUPS
-        if str(group["provider"]) in searchable_providers
+        if str(group["provider"]) in SEARCHABLE_PROVIDERS
         for site in group["sites"]
     ]
 
@@ -1519,14 +1579,18 @@ async def search_supported_series(query: str, limit: int = 12) -> list[dict[str,
     fallback_sites = [
         (group, site)
         for group, site in searchable_sites
-        if str(site["domain"]) not in PRIMARY_SOURCE_SEARCH_DOMAINS
+        if str(site["domain"]) not in PRIMARY_SOURCE_SEARCH_DOMAINS and not site.get("nsfw")
     ]
+    # Adult sites are full of works named after other series, so they only answer when nothing else does.
+    nsfw_sites = [(group, site) for group, site in searchable_sites if site.get("nsfw")]
 
     primary_tasks = [run_site_search(group, site) for group, site in primary_sites]
     results = await asyncio.gather(*primary_tasks) if primary_tasks else []
     if not any(results):
         fallback_tasks = [run_site_search(group, site) for group, site in fallback_sites]
         results.extend(await asyncio.gather(*fallback_tasks) if fallback_tasks else [])
+    if not any(results):
+        results.extend(await asyncio.gather(*(run_site_search(group, site) for group, site in nsfw_sites)))
 
     deduped: dict[str, SourceSearchCandidate] = {}
     for batch in results:
@@ -1557,11 +1621,10 @@ async def search_primary_supported_series(query: str, limit: int = 5) -> list[di
     cleaned = " ".join(str(query or "").strip().split())
     if len(cleaned) < 2:
         return []
-    searchable_providers = {"wordpress_manga", "webtoon_portal", "kuramanga", "weebcentral"}
     searchable_sites = [
         (group, site)
         for group in SUPPORTED_SOURCE_GROUPS
-        if str(group["provider"]) in searchable_providers
+        if str(group["provider"]) in SEARCHABLE_PROVIDERS
         for site in group["sites"]
         if str(site["domain"]) in PRIMARY_SOURCE_SEARCH_DOMAINS
     ]
@@ -1625,6 +1688,24 @@ async def search_supported_site(
         search_url = f"{base_url}search/simple?location=main"
         html = await post_html(search_url, {"text": query})
         return parse_weebcentral_search_candidates(html, search_url, site, query, provider, family)
+    if provider == "fox":
+        search_url = f"{base_url}search?title={quote_plus(query)}"
+        html = await fetch_html(search_url)
+        return parse_fox_search_candidates(html, search_url, site, query, provider, family)
+    if provider == "omega_scans":
+        payload = await fetch_json(
+            f"{OMEGA_API_BASE}/query?query_string={quote_plus(query)}"
+            "&series_type=Comic&page=1&perPage=10&adult=true"
+        )
+        return parse_omega_search_candidates(payload, site, query, provider, family)
+    if provider == "hentaihere":
+        search_url = f"{base_url}search?q={quote_plus(query)}"
+        html = await fetch_html(search_url)
+        return parse_hentaihere_search_candidates(html, search_url, site, query, provider, family)
+    if provider == "nhentai":
+        wanted = quote_plus(f"{query} -lolicon -shotacon")
+        payload = await fetch_json(f"{NHENTAI_API_BASE}/search?query={wanted}&page=1")
+        return parse_nhentai_search_candidates(payload, site, query, provider, family)
     return []
 
 
@@ -1671,6 +1752,14 @@ async def _discover_provider_chapters(
             preferred_translator=preferred_translator,
             request_delay=request_delay,
         )
+    if provider == "fox":
+        return await discover_fox_chapters(source_url)
+    if provider == "omega_scans":
+        return await discover_omega_chapters(source_url, request_delay=request_delay)
+    if provider == "hentaihere":
+        return await discover_hentaihere_chapters(source_url)
+    if provider == "nhentai":
+        return await discover_nhentai_chapters(source_url)
     raise ValueError("This site is not in the current supported source list.")
 
 
@@ -1681,6 +1770,12 @@ async def discover_page_images(
 ) -> list[dict[str, object]]:
     if detect_provider(chapter_url) == "atsumaru":
         return await discover_atsumaru_page_images(chapter_url, request_delay=request_delay)
+    if detect_provider(chapter_url) == "fox":
+        return await discover_fox_page_images(chapter_url)
+    if detect_provider(chapter_url) == "omega_scans":
+        return await discover_omega_page_images(chapter_url)
+    if detect_provider(chapter_url) == "nhentai":
+        return await discover_nhentai_page_images(chapter_url)
     html = await fetch_html(chapter_url)
     if detect_provider(chapter_url) == "weebcentral":
         images_url = derive_weebcentral_images_url(chapter_url)
@@ -1710,6 +1805,8 @@ def parse_page_images(html: str, base_url: str) -> list[dict[str, object]]:
         return parse_kuramanga_page_images(html, base_url)
     if provider == "weebcentral":
         return parse_weebcentral_page_images(html, base_url)
+    if provider == "hentaihere":
+        return parse_hentaihere_page_images(html, base_url)
     raise ValueError("This chapter source is not supported.")
 
 
@@ -1881,6 +1978,401 @@ async def discover_atsumaru_page_images(
             }
         )
     return sorted(images, key=lambda item: int(item.get("index") or 0))
+
+
+def path_parts(url: str) -> list[str]:
+    return [part for part in urlparse(url).path.split("/") if part]
+
+
+def fox_address(url: str) -> tuple[str, str, list[str]]:
+    """Split a MangaHere or FanFox link into its phone site, series and chapter folders.
+
+    The phone sites are read because the desktop readers hide their pages in packed scripts.
+    """
+    host = urlparse(url).netloc
+    origin = next((origin for domain, origin in FOX_READER_ORIGINS.items() if host_matches(host, domain)), "")
+    parts = path_parts(url)
+    if not origin or len(parts) < 2 or parts[0].lower() not in {"manga", "roll_manga"}:
+        raise ValueError("Use a series link such as https://m.mangahere.cc/manga/series_name/.")
+    chapter = [part.lower() for part in parts[2:] if not part.lower().endswith(".html")]
+    return origin, parts[1], chapter
+
+
+async def discover_fox_chapters(source_url: str) -> tuple[str, list[dict[str, object]]]:
+    origin, slug, _ = fox_address(source_url)
+    series_url = f"{origin}/manga/{slug}/"
+    chapters = parse_fox_chapter_links(await fetch_html(series_url), series_url)
+    if not chapters:
+        raise ValueError("No chapter links were found on that page.")
+    return normalize_url(series_url), chapters
+
+
+def parse_fox_chapter_links(html: str, base_url: str) -> list[dict[str, object]]:
+    slug = fox_address(base_url)[1].lower()
+    found: dict[str, ChapterLink] = {}
+    for anchor in BeautifulSoup(html, "lxml").select(".manga-chapters a[href], .chlist a[href]"):
+        url = normalize_url(urljoin(base_url, str(anchor["href"]).strip()))
+        parts = path_parts(url)
+        if len(parts) < 3 or parts[1].lower() != slug:
+            continue
+        # The link names the chapter exactly, such as /v12/c088/. Its text is only a short label.
+        number = next((match for part in parts[2:] if (match := FOX_CHAPTER_PART.fullmatch(part))), None)
+        if number is None:
+            continue
+        chapter_key, sort_key = numbered_key(number.group(1))
+        found[url] = ChapterLink(url, f"Chapter {chapter_key}", chapter_key, sort_key)
+    return [link.__dict__ for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))]
+
+
+async def discover_fox_page_images(chapter_url: str) -> list[dict[str, object]]:
+    origin, slug, chapter = fox_address(chapter_url)
+    if not chapter:
+        raise ValueError("That link is a series, not a chapter.")
+    # This view lists every page at once. FanFox needs the page name at the end, MangaHere does not.
+    ending = "1.html" if "fanfox" in origin else ""
+    reader_url = f"{origin}/roll_manga/{slug}/{'/'.join(chapter)}/{ending}"
+    return parse_fox_page_images(await fetch_html(reader_url), reader_url)
+
+
+def parse_fox_page_images(html: str, base_url: str) -> list[dict[str, object]]:
+    nodes = BeautifulSoup(html, "lxml").select("img[data-original]")
+    return numbered_pages(
+        [
+            url
+            for node in nodes
+            if "/store/manga/" in (url := urljoin(base_url, str(node["data-original"]).strip()))
+        ]
+    )
+
+
+def numbered_pages(urls: list[str]) -> list[dict[str, object]]:
+    """Pages in the order the site lists them."""
+    return [
+        PageImage(url, number, extension_from_url(url)).__dict__
+        for number, url in enumerate(dict.fromkeys(urls), start=1)
+    ]
+
+
+def parse_fox_search_candidates(
+    html: str, base_url: str, site: dict[str, object], query: str, provider: str, family: str
+) -> list[SourceSearchCandidate]:
+    found: dict[str, SourceSearchCandidate] = {}
+    for anchor in BeautifulSoup(html, "lxml").select("a[href][title]"):
+        url = urljoin(base_url, str(anchor["href"]).strip())
+        try:
+            origin, slug, chapter = fox_address(url)
+        except ValueError:
+            continue
+        title = " ".join(str(anchor["title"]).split())
+        if chapter or not title:
+            continue
+        url = f"{origin}/manga/{slug}/"
+        score = search_candidate_score(query, title, url)
+        if score >= 24:
+            found[url] = build_source_search_candidate(site, title, url, score, provider, family)
+    return list(found.values())
+
+
+def omega_series_slug(url: str) -> str:
+    parts = path_parts(url)
+    if len(parts) < 2 or parts[0].lower() != "series":
+        raise ValueError("Use an Omega Scans series link such as https://omegascans.org/series/series-name.")
+    return parts[1]
+
+
+async def omega_series(url: str) -> dict[str, object]:
+    series = await fetch_json(f"{OMEGA_API_BASE}/series/{quote(omega_series_slug(url), safe='')}")
+    tags = series.get("tags")
+    if names_minors([tag.get("name") for tag in tags if isinstance(tag, dict)] if isinstance(tags, list) else []):
+        raise ValueError(MINORS_REFUSED)
+    return series
+
+
+def parse_omega_search_candidates(
+    payload: dict[str, object], site: dict[str, object], query: str, provider: str, family: str
+) -> list[SourceSearchCandidate]:
+    found: list[SourceSearchCandidate] = []
+    rows = payload.get("data")
+    for row in rows if isinstance(rows, list) else []:
+        title = " ".join(str(row.get("title") or "").split())
+        if not title or not row.get("series_slug"):
+            continue
+        url = f"{OMEGA_BASE}/series/{row['series_slug']}"
+        score = search_candidate_score(query, title, url)
+        if score >= 24:
+            found.append(build_source_search_candidate(site, title, url, score, provider, family))
+    return found
+
+
+async def discover_omega_chapters(
+    source_url: str, *, request_delay: float = 0.0
+) -> tuple[str, list[dict[str, object]]]:
+    slug = omega_series_slug(source_url)
+    series = await omega_series(source_url)
+    if not series.get("id"):
+        raise ValueError("Omega Scans did not return that series.")
+    rows: list[dict[str, object]] = []
+    page, last_page = 1, 1
+    while page <= last_page:
+        if page > 1:
+            await asyncio.sleep(request_delay)
+        payload = await fetch_json(
+            f"{OMEGA_API_BASE}/chapter/query?page={page}&perPage=30&series_id={quote(str(series['id']), safe='')}"
+        )
+        data, meta = payload.get("data"), payload.get("meta")
+        # A list cut short would look like chapters that the site took down.
+        if not isinstance(data, list) or not isinstance(meta, dict):
+            raise ValueError("Omega Scans did not return its whole chapter list.")
+        rows.extend(row for row in data if isinstance(row, dict))
+        last_page = int(meta.get("last_page") or 1)
+        page += 1
+    series_url = f"{OMEGA_BASE}/series/{slug}"
+    chapters = omega_chapter_links(rows, series_url)
+    if not chapters:
+        raise ValueError("Omega Scans lists no free chapters for that series.")
+    return series_url, chapters
+
+
+def omega_chapter_links(rows: list[dict[str, object]], series_url: str) -> list[dict[str, object]]:
+    found: dict[str, ChapterLink] = {}
+    for row in rows:
+        slug = str(row.get("chapter_slug") or "").strip()
+        if not slug or omega_chapter_is_paid(row):
+            continue
+        url = f"{series_url}/{slug}"
+        title = " ".join(str(row.get("chapter_name") or "").split()) or title_from_url(url)
+        chapter_key, sort_key = parse_chapter_key(title, url)
+        found[url] = ChapterLink(url, title, chapter_key, sort_key)
+    return [link.__dict__ for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))]
+
+
+def omega_chapter_is_paid(row: dict[str, object]) -> bool:
+    """New chapters cost coins until a set time. They are listed once they are free."""
+    if not float(row.get("price") or 0):
+        return False
+    try:
+        free_at = datetime.fromisoformat(str(row.get("free_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if free_at.tzinfo is None:
+        free_at = free_at.replace(tzinfo=timezone.utc)
+    return free_at > datetime.now(timezone.utc)
+
+
+async def discover_omega_page_images(chapter_url: str) -> list[dict[str, object]]:
+    parts = path_parts(chapter_url)
+    if len(parts) < 3 or parts[0].lower() != "series":
+        raise ValueError("That link is a series, not a chapter.")
+    return parse_omega_page_images(
+        await fetch_json(f"{OMEGA_API_BASE}/chapter/{quote(parts[1], safe='')}/{quote(parts[2], safe='')}")
+    )
+
+
+def parse_omega_page_images(payload: dict[str, object]) -> list[dict[str, object]]:
+    if payload.get("paywall"):
+        raise ValueError("This chapter is not free on Omega Scans yet.")
+    chapter = payload.get("chapter")
+    data = chapter.get("chapter_data") if isinstance(chapter, dict) else None
+    images = data.get("images") if isinstance(data, dict) else None
+    return numbered_pages(
+        [urljoin(f"{OMEGA_API_BASE}/", str(url)) for url in images if url] if isinstance(images, list) else []
+    )
+
+
+def names_minors(labels: list[object]) -> bool:
+    """Whether a work's own labels say that it sexualizes children. Those are never listed or saved."""
+    return any(MINOR_LABELS.search(str(label or "")) for label in labels)
+
+
+MINORS_REFUSED = "Sakurarr does not download works that sexualize minors."
+
+
+async def hentaihere_book(url: str) -> tuple[str, str]:
+    """The address and HTML of a book, also when the link is to one of its reader pages."""
+    parts = path_parts(url)
+    if len(parts) >= 2 and parts[0].lower() == "reader":
+        book_id = parts[1].split("-")[0]
+        reader = BeautifulSoup(await fetch_html(url), "lxml")
+        links = [normalize_url(urljoin(url, str(anchor["href"]))) for anchor in reader.select("a[href]")]
+        book_url = next((link for link in links if hentaihere_book_id(link) == book_id), "")
+    else:
+        book_url = "https://hentaihere.com/" + "/".join(parts[:2]) if hentaihere_book_id(url) else ""
+    if not book_url:
+        raise ValueError("Use a HentaiHere book link such as https://hentaihere.com/doujinshi/123-book-name.")
+    html = await fetch_html(book_url)
+    if names_minors(hentaihere_labels(html)):
+        raise ValueError(MINORS_REFUSED)
+    return book_url, html
+
+
+def hentaihere_book_id(url: str) -> str:
+    parts = path_parts(url)
+    if len(parts) < 2 or parts[0].lower() not in {"doujinshi", "original"}:
+        return ""
+    match = re.match(r"\d+(?=-|$)", parts[1])
+    return match.group(0) if match and host_matches(urlparse(url).netloc, "hentaihere.com") else ""
+
+
+def hentaihere_labels(html: str) -> list[object]:
+    soup = BeautifulSoup(html, "lxml")
+    title = soup.select_one("#book-title")
+    labels: list[object] = [title.get_text(" ", strip=True) if title else ""]
+    # The menus link to every category, so only the book's own part of the page counts.
+    for outside in soup.select("nav, header, footer, aside, [data-card]"):
+        outside.decompose()
+    for anchor in soup.select("a[href*='/category/'], a[href*='/tag/'], a[href*='/content/']"):
+        labels.extend((anchor.get_text(" ", strip=True), anchor["href"]))
+    labels.extend(node.get_text() for node in soup.select("script[type='application/ld+json']"))
+    return labels
+
+
+async def discover_hentaihere_chapters(source_url: str) -> tuple[str, list[dict[str, object]]]:
+    book_url, html = await hentaihere_book(source_url)
+    chapters = parse_hentaihere_chapter_links(html, book_url)
+    if not chapters:
+        raise ValueError("No chapter links were found on that page.")
+    return book_url, chapters
+
+
+def parse_hentaihere_chapter_links(html: str, base_url: str) -> list[dict[str, object]]:
+    found: dict[str, ChapterLink] = {}
+    for option in BeautifulSoup(html, "lxml").select("#preview-chapter option[data-read]"):
+        url = normalize_url(urljoin(base_url, str(option["data-read"]).strip()))
+        title = " ".join(option.get_text(" ", strip=True).split()) or "Chapter 1"
+        chapter_key, sort_key = parse_chapter_key(title, title)
+        found[url] = ChapterLink(url, title, chapter_key, sort_key)
+    return [link.__dict__ for link in sorted(found.values(), key=lambda item: (item.sort_key, item.url))]
+
+
+def parse_hentaihere_page_images(html: str, base_url: str) -> list[dict[str, object]]:
+    node = BeautifulSoup(html, "lxml").select_one("script[data-reader-data]")
+    try:
+        payload = json.loads(node.get_text()) if node else {}
+    except json.JSONDecodeError:
+        payload = {}
+    images = payload.get("images") if isinstance(payload, dict) else None
+    return numbered_pages(
+        [urljoin(base_url, str(url)) for url in images if url] if isinstance(images, list) else []
+    )
+
+
+def parse_hentaihere_search_candidates(
+    html: str, base_url: str, site: dict[str, object], query: str, provider: str, family: str
+) -> list[SourceSearchCandidate]:
+    found: dict[str, SourceSearchCandidate] = {}
+    for card in BeautifulSoup(html, "lxml").select("[data-card]"):
+        heading = card.select_one("h3")
+        links = [normalize_url(urljoin(base_url, str(anchor["href"]))) for anchor in card.select("a[href]")]
+        url = next((link for link in links if hentaihere_book_id(link)), "")
+        title = " ".join(heading.get_text(" ", strip=True).split()) if heading else ""
+        if not url or not title or names_minors([title, *links]):
+            continue
+        score = search_candidate_score(query, title, url)
+        if score >= 24:
+            found[url] = build_source_search_candidate(site, title, url, score, provider, family)
+    return list(found.values())
+
+
+def nhentai_gallery_id(url: str) -> str:
+    parts = path_parts(url)
+    if len(parts) < 2 or parts[0].lower() != "g" or not parts[1].isdigit():
+        raise ValueError("Use an nhentai gallery link such as https://nhentai.net/g/123456/.")
+    return parts[1]
+
+
+async def nhentai_gallery(url: str) -> dict[str, object]:
+    gallery = await fetch_json(f"{NHENTAI_API_BASE}/galleries/{nhentai_gallery_id(url)}")
+    tags = gallery.get("tags")
+    if not isinstance(tags, list) or not isinstance(gallery.get("pages"), list):
+        raise ValueError("nhentai did not return that gallery.")
+    if names_minors([tag.get("name") for tag in tags if isinstance(tag, dict)] + [nhentai_title(gallery)]):
+        raise ValueError(MINORS_REFUSED)
+    return gallery
+
+
+def nhentai_title(gallery: dict[str, object]) -> str:
+    title = gallery.get("title")
+    names = title if isinstance(title, dict) else {}
+    return str(names.get("pretty") or names.get("english") or names.get("japanese") or "").strip()
+
+
+async def discover_nhentai_chapters(source_url: str) -> tuple[str, list[dict[str, object]]]:
+    await nhentai_gallery(source_url)
+    url = f"https://nhentai.net/g/{nhentai_gallery_id(source_url)}"
+    # A gallery is one complete work, so it becomes a series with a single chapter.
+    return url, [ChapterLink(url, "Chapter 1", "1", 1.0).__dict__]
+
+
+async def discover_nhentai_page_images(chapter_url: str) -> list[dict[str, object]]:
+    gallery = await nhentai_gallery(chapter_url)
+    return parse_nhentai_page_images(gallery, await nhentai_image_server())
+
+
+async def nhentai_image_server() -> str:
+    servers = (await fetch_json(f"{NHENTAI_API_BASE}/cdn")).get("image_servers")
+    if not isinstance(servers, list) or not servers:
+        raise ValueError("nhentai did not say where its images are.")
+    return str(servers[0]).rstrip("/")
+
+
+def parse_nhentai_page_images(gallery: dict[str, object], server: str) -> list[dict[str, object]]:
+    pages = [page for page in gallery["pages"] if isinstance(page, dict) and page.get("path")]
+    pages.sort(key=lambda page: int(page.get("number") or 0))
+    return numbered_pages([f"{server}/{str(page['path']).lstrip('/')}" for page in pages])
+
+
+def parse_nhentai_search_candidates(
+    payload: dict[str, object], site: dict[str, object], query: str, provider: str, family: str
+) -> list[SourceSearchCandidate]:
+    found: list[SourceSearchCandidate] = []
+    results = payload.get("result")
+    for item in results if isinstance(results, list) else []:
+        title = " ".join(str(item.get("english_title") or item.get("japanese_title") or "").split())
+        if not item.get("id") or not title or names_minors([title]):
+            continue
+        url = f"https://nhentai.net/g/{item['id']}"
+        score = search_candidate_score(query, title, url)
+        if score >= 24:
+            found.append(build_source_search_candidate(site, title, url, score, provider, family))
+    return found
+
+
+async def linked_series_title(url: str) -> str:
+    """Ask a site for a series' title where the link itself does not spell it out."""
+    provider = detect_provider(url)
+    if provider == "fox":
+        origin, slug, _ = fox_address(url)
+        page = BeautifulSoup(await fetch_html(f"{origin}/manga/{slug}/"), "lxml")
+        title = page.select_one(".manga-detail-top .title")
+    elif provider == "hentaihere":
+        title = BeautifulSoup((await hentaihere_book(url))[1], "lxml").select_one("#book-title")
+    elif provider == "omega_scans":
+        return str((await omega_series(url)).get("title") or "").strip()
+    elif provider == "nhentai":
+        return nhentai_title(await nhentai_gallery(url))
+    else:
+        return ""
+    return " ".join(title.get_text(" ", strip=True).split()) if title else ""
+
+
+async def catalog_covers(url: str) -> list[str]:
+    """Covers from the sites that give them as data."""
+    provider = detect_provider(url)
+    cover = ""
+    if provider == "omega_scans":
+        cover = str((await omega_series(url)).get("thumbnail") or "")
+        cover = urljoin(f"{OMEGA_API_BASE}/", cover) if cover else ""
+    elif provider == "nhentai":
+        details = (await nhentai_gallery(url)).get("cover")
+        path = str(details.get("path") or "") if isinstance(details, dict) else ""
+        cover = f"{NHENTAI_THUMBNAIL_BASE}/{path.lstrip('/')}" if path else ""
+    elif provider == "hentaihere":
+        book_url, html = await hentaihere_book(url)
+        image = BeautifulSoup(html, "lxml").select_one("[data-book-cover] img")
+        source = first_present(image.get("data-src"), image.get("src")) if image else None
+        cover = urljoin(book_url, source) if source else ""
+    # MangaHere and FanFox covers expire and are refused outside their own pages, so none are used.
+    return [cover] if cover else []
 
 
 async def discover_tcb_chapters(
@@ -3453,6 +3945,12 @@ def is_chapter_url(url: str) -> bool:
     if provider == "atsumaru":
         parts = [part for part in urlparse(url).path.split("/") if part]
         return len(parts) >= 3 and parts[0].lower() == "read"
+    if provider == "fox":
+        return any(FOX_CHAPTER_PART.fullmatch(part) for part in path_parts(url)[2:])
+    if provider == "omega_scans":
+        return len(path_parts(url)) >= 3
+    if provider in {"hentaihere", "nhentai"}:
+        return path_parts(url)[:1] in (["reader"], ["g"])
     return False
 
 

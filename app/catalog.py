@@ -183,6 +183,11 @@ async def source_from_link(url: str) -> dict[str, Any]:
             title = str(manga.get("title") or "").strip()
         except Exception:  # noqa: BLE001 - the person can still type the title
             title = ""
+    else:
+        try:
+            title = await scraper.linked_series_title(url)
+        except Exception:  # noqa: BLE001 - the person can still type the title
+            title = ""
     return {"title": title or title_from_link(url), "url": url, "site_name": site_name}
 
 

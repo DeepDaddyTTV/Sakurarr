@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.13.0
+
+### Added
+
+- Five more sites: **MangaHere**, **FanFox**, **Omega Scans**, **HentaiHere** and **nhentai**. Search for a title or paste a link, as with any other site.
+- Series from Omega Scans, HentaiHere and nhentai start marked as NSFW, so they are hidden until you show NSFW series. **Edit** can change this for one series. These three sites are only searched when no other site has the title.
+- An nhentai gallery is added as a series with one chapter.
+- Chapters that still cost coins on Omega Scans are left out until they are free.
+- Works labelled as sexualizing minors are left out of search and cannot be added from these sites.
+
 ## 2.12.0
 
 ### Added
