@@ -229,6 +229,7 @@ export function openEditor(series) {
         <div data-translator></div>
         ${field("Library title", `<input name="title" required maxlength="120" value="${esc(series.title)}" data-input="editor-title" />`)}
         ${matchField(series, series.metadata_provider_override || "")}
+        ${field("NSFW", `<select name="nsfw_choice">${options([["auto", `Automatic (${series.nsfw_detected ? "NSFW" : "not NSFW"})`], ["yes", "Always NSFW"], ["no", "Never NSFW"]], series.nsfw_choice)}</select>`, "Automatic follows the metadata match and the sites it comes from.")}
         ${namingField("naming_format", series.naming_format || "", `Default: ${state.settings.default_naming_format || ""}`)}
       </div>
       <div class="f"><span>Poster</span><button class="btn" type="button" data-click="poster-open">Choose a different poster</button><div data-posters></div></div>
@@ -255,6 +256,7 @@ on("submit", {
       naming_format: values.naming_format.value.trim() || null,
       preferred_translator: values.preferred_translator?.value || "auto",
       poster_image_url: poster,
+      nsfw_choice: values.nsfw_choice.value,
       enabled: series.enabled,
       backfill_existing: series.backfill_existing,
       local_only: series.local_only && !source,

@@ -1,7 +1,7 @@
 // Wanted, Queue and History: chapters across the whole library.
 
 import { confirmAction, dateTime, empty, esc, get, icon, notify, on, options, pill, plural, post, remember, remembered, shortDate, toolButton } from "./core.js";
-import { chapterName, findSeries, progressBar, seriesLink, siteName } from "./shared.js";
+import { chapterName, findSeries, hiddenNote, hideNsfw, nsfwButton, progressBar, seriesLink, siteName } from "./shared.js";
 import { currentParameter, refresh, render } from "./main.js";
 
 const checkbox = (action, id, ticked, label) =>
@@ -41,7 +41,7 @@ const pickedWanted = () => wantedList().filter((chapter) => wantedPicked.has(cha
 export const wantedPage = {
   title: "Wanted",
   async load() {
-    wanted = (await get("/api/wanted")).chapters;
+    wanted = (await get(`/api/wanted?${hideNsfw()}`)).chapters;
   },
   toolbar() {
     const none = pickedWanted().length ? "" : "disabled";
@@ -51,12 +51,13 @@ export const wantedPage = {
       ${toolButton("wanted-ignore", "close", "Unmonitor", `${none} title="Stop monitoring the selected chapters"`)}
       <i></i>${toolButton("wanted-all", "refresh", `Retry all ${total ? total.toLocaleString("en-US") : ""}`, total ? "" : "disabled")}
       <span class="sp"></span>
+      ${nsfwButton()}
       <label>${icon("filter")}<select aria-label="Filter" data-change="wanted-filter">${options(WANTED_FILTERS, wantedFilter)}</select></label>`;
   },
   body() {
     if (!wanted) return '<p class="sub">Loading…</p>';
     const list = wantedList();
-    if (!list.length) return empty("Nothing is missing", wanted.length ? "Choose another filter to see the rest." : "Every monitored chapter has a file.");
+    if (!list.length) return empty("Nothing is missing", wanted.length ? "Choose another filter to see the rest." : `Every monitored chapter has a file.${hiddenNote()}`);
     const rows = list
       .slice(0, wantedShown)
       .map((chapter) => {
@@ -131,15 +132,16 @@ export const queuePage = {
   title: "Queue",
   refreshSeconds: 2,
   async load() {
-    queue = await get("/api/queue?limit=250");
+    queue = await get(`/api/queue?limit=250&${hideNsfw()}`);
   },
   toolbar: () => `
     ${toolButton("page-refresh", "refresh", "Refresh")}<i></i>
-    ${toolButton("queue-remove-picked", "close", "Remove selected", pickedQueue().length ? "" : "disabled")}`,
+    ${toolButton("queue-remove-picked", "close", "Remove selected", pickedQueue().length ? "" : "disabled")}
+    <span class="sp"></span>${nsfwButton()}`,
   body() {
     if (!queue) return '<p class="sub">Loading…</p>';
     const list = queueList();
-    if (!list.length) return empty("The queue is empty", "New chapters appear here while they download.");
+    if (!list.length) return empty("The queue is empty", `New chapters appear here while they download.${hiddenNote()}`);
     const all = list.every((chapter) => queuePicked.has(chapter.id));
     const total = queue.downloading_count + queue.pending_count;
     return `<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map(queueRow).join("")}</tbody></table></div>
@@ -191,12 +193,13 @@ let eventsFor = "";
 let hasOlder = false;
 let historyFilter = remembered("history-filter", "main");
 
-const historyKey = () => `${currentParameter()}:${historyFilter}`;
+const historyKey = () => `${currentParameter()}:${historyFilter}:${hideNsfw()}`;
 
 function historyQuery(more = {}) {
   const query = new URLSearchParams({ limit: HISTORY_PAGE, kind: historyFilter, ...more });
   if (currentParameter()) query.set("series_id", currentParameter());
-  return `/api/events?${query}`;
+  // The history of one series was asked for by name, so nothing is left out there.
+  return `/api/events?${query}${currentParameter() ? "" : `&${hideNsfw()}`}`;
 }
 
 export const historyPage = {
@@ -222,11 +225,12 @@ export const historyPage = {
     ${toolButton("page-refresh", "refresh", "Refresh")}
     ${currentParameter() ? `<a class="b" href="#/history">${icon("close")}<span>All series</span></a>` : ""}
     <span class="sp"></span>
+    ${currentParameter() ? "" : nsfwButton()}
     <label>${icon("filter")}<select aria-label="Filter" data-change="history-filter">${options(HISTORY_FILTERS, historyFilter)}</select></label>`,
   body() {
     if (!events || eventsFor !== historyKey()) return '<p class="sub">Loading…</p>';
     const heading = currentParameter() ? `<h1 class="h">${esc(this.title())}</h1>` : "";
-    if (!events.length) return heading + empty("Nothing here yet", "Downloads and problems are listed as they happen.");
+    if (!events.length) return heading + empty("Nothing here yet", `Downloads and problems are listed as they happen.${currentParameter() ? "" : hiddenNote()}`);
     const rows = events
       .map((event) => {
         const { label, detail, iconName, color } = describe(event);

@@ -210,6 +210,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .tb button:not(:disabled):hover, .tb a.b:hover { background: var(--card); text-decoration: none; }
 .tb button.on { background: var(--card); color: var(--acc); }
 .tb i { width: 1px; height: 22px; background: var(--line); margin: 0 8px; }
+.tb button .wide { white-space: pre; }
 .tb select { background: var(--warm) var(--arrow) no-repeat right 4px center / 14px; padding: 0 22px 0 4px; border: 0; font-weight: 500; font-size: 13px; height: 34px; max-width: 150px; cursor: pointer; }
 .tb.foot { top: auto; bottom: 0; border-top: 1px solid var(--line); border-bottom: 0; gap: 8px; }
 .tb.foot strong { font-size: 13px; white-space: nowrap; }
@@ -229,6 +230,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .po .st { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; background: #14161ce0; color: #e6e8ee; border-radius: 99px; padding: 5px 9px; font-size: 11px; font-weight: 500; line-height: 1; }
 .st b { width: 6px; height: 6px; border-radius: 9px; background: oklch(73% 0.011 260); }
 .st b.ongoing { background: oklch(76% 0.12 195); }
+.po .st.nsfw { left: auto; right: 10px; }
 .po .ck { position: absolute; right: 10px; top: 10px; width: 24px; height: 24px; border-radius: 99px; background: #14161ce0; border: 2px solid #fff; color: #fff; display: flex; align-items: center; justify-content: center; }
 .po .ck.y { background: var(--pri); }
 .po .ti { font-weight: 600; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -476,6 +478,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .tb.foot strong { font-size: 12px; }
   .pg { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 12px; }
   .po .st { left: 6px; top: 6px; font-size: 0; padding: 5px; gap: 0; }
+  .po .st.nsfw { left: auto; right: 6px; padding: 4px 6px; font-size: 10px; }
   .po .ck { right: 6px; top: 6px; }
   .hero .in { padding: 28px 16px 20px; min-height: 0; }
   .hero img { display: none; }
@@ -603,6 +606,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .pane .bd { padding: 20px 20px 36px 22px; }
 .pane .pg { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 14px; }
 .pane .st { left: 8px; top: 8px; }
+.pane .st.nsfw, :is([data-pose="closed"], [data-pose="sideways"], [data-pose="upright"]) .po .st.nsfw { left: auto; right: 8px; }
 .pane .t .chapters { width: 46%; }
 .split .ct { overflow-y: auto; }
 /* Half a display is as narrow as a phone. */

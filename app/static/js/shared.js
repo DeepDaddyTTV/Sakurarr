@@ -1,8 +1,36 @@
 // How a series and a chapter are described everywhere in the app.
 
-import { confirmAction, esc, icon, notify, pill, plural, post, send, state } from "./core.js";
+import { refresh, render } from "./main.js";
+import { confirmAction, esc, icon, notify, on, pill, plural, post, remember, remembered, send, state } from "./core.js";
 
 export const findSeries = (id) => state.series.find((series) => series.id === Number(id));
+
+// ---------- NSFW ----------
+
+let nsfwShown = remembered("nsfw", "hide") === "show";
+
+export const isHidden = (series) => !nsfwShown && series.nsfw;
+
+// Added to requests whose lists and counts leave hidden series out.
+export const hideNsfw = () => `hide_nsfw=${!nsfwShown}`;
+
+// Said where a list looks empty, so it never claims more than it shows.
+export const hiddenNote = () => (state.series.some(isHidden) ? " NSFW series are hidden." : "");
+
+// One switch for the whole app, shown once the library has an NSFW series.
+export function nsfwButton() {
+  if (!state.series.some((series) => series.nsfw)) return "";
+  return `<button type="button" class="${nsfwShown ? "on" : ""}" data-click="toggle-nsfw" aria-pressed="${nsfwShown}" aria-label="Show NSFW series" title="${nsfwShown ? "Hide" : "Show"} NSFW series">${icon(nsfwShown ? "eye" : "hidden")}<span>NSFW<span class="wide"> ${nsfwShown ? "shown" : "hidden"}</span></span></button>`;
+}
+
+on("click", {
+  "toggle-nsfw": async () => {
+    nsfwShown = !nsfwShown;
+    remember("nsfw", nsfwShown ? "show" : "hide");
+    render();
+    await refresh();
+  },
+});
 
 export const seriesLink = (id) => `#/series/${id}`;
 

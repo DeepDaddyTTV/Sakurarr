@@ -2,7 +2,7 @@
 
 import { coverFor, titleKey } from "./art.js";
 import { empty, esc, field, icon, linkButton, on, options, plural, popover, post, notify, remember, remembered, shortDate, state, toolButton } from "./core.js";
-import { countLabel, deleteSeries, downloadMissing, progressBar, progressColor, publicationLabel, seriesLink, setMonitored, typeLabel } from "./shared.js";
+import { countLabel, deleteSeries, downloadMissing, isHidden, nsfwButton, progressBar, progressColor, publicationLabel, seriesLink, setMonitored, typeLabel } from "./shared.js";
 import { refresh, render, splitSeries } from "./main.js";
 import { currentPose } from "./pose.js";
 import { openEditor } from "./editor.js";
@@ -43,20 +43,24 @@ export function setLibrarySearch(value) {
 
 const byTitle = (left, right) => left.title.localeCompare(right.title, "en", { sensitivity: "base", numeric: true });
 
-export function visibleSeries() {
+function matchingSeries() {
   const matches = FILTERS.find(([id]) => id === filter)?.[2] || FILTERS[0][2];
+  return state.series.filter(matches).filter((series) => titleKey(series.title).includes(titleKey(search)));
+}
+
+export function visibleSeries() {
   const order = {
     latest: (left, right) => String(right.last_downloaded_at || "").localeCompare(String(left.last_downloaded_at || "")),
     missing: (left, right) => right.missing_count - left.missing_count,
     added: (left, right) => String(right.created_at).localeCompare(String(left.created_at)),
   }[sort];
-  return state.series
-    .filter(matches)
-    .filter((series) => titleKey(series.title).includes(titleKey(search)))
+  return matchingSeries()
+    .filter((series) => !isHidden(series))
     .sort((left, right) => order?.(left, right) || byTitle(left, right));
 }
 
-const chosen = () => state.series.filter((series) => selected.has(series.id));
+// A series that was picked and then hidden must not be changed unseen.
+const chosen = () => state.series.filter((series) => selected.has(series.id) && !isHidden(series));
 
 const addButton = () => linkButton("#/add", "plus", "Add new");
 const updateButton = () => toolButton("scan-all", "refresh", "Update all", state.status.scan ? "disabled" : "");
@@ -83,15 +87,16 @@ export const libraryPage = {
       ${updateButton()}
       ${selectButton()}
       <span class="sp"></span>
+      ${nsfwButton()}
       ${viewButton(table ? "Table" : "Posters")}
       <label>${icon("sort")}${sortSelect()}</label>
       <label>${icon("filter")}${filterSelect()}</label>`;
   },
   // Beside an open series there is less room, so sorting moves into a menu.
-  paneToolbar: () => `${addButton()}${selecting ? "" : updateButton()}${selectButton()}${popover("filter", "Sort and filter", sortFields() + otherView())}`,
+  paneToolbar: () => `${addButton()}${selecting ? "" : updateButton()}${selectButton()}${popover("filter", "Sort and filter", sortFields() + nsfwButton() + otherView())}`,
   rail(short) {
     const first = selecting ? selectButton() : addButton();
-    const more = `${selecting ? "" : selectButton()}${otherView()}${linkButton("#/import", "folder", "Library import")}`;
+    const more = `${selecting ? "" : selectButton()}${nsfwButton()}${otherView()}${linkButton("#/import", "folder", "Library import")}`;
     return short
       ? { main: first, more: updateButton() + more + sortFields() }
       : { main: first + updateButton() + popover("filter", "Sort and filter", sortFields()), more };
@@ -105,20 +110,29 @@ export const libraryPage = {
       );
     }
     const list = visibleSeries();
-    const nothing = search.trim()
+    const hidden = matchingSeries().filter(isHidden).length;
+    const nothing = hidden
+      ? empty(
+          `${hidden.toLocaleString("en-US")} NSFW series hidden`,
+          search.trim() ? `${hidden === 1 ? "The only match" : "Every match"} for “${search.trim()}” is marked NSFW.` : "Everything this filter finds is marked NSFW.",
+          '<button class="btn p" type="button" data-click="toggle-nsfw">Show NSFW</button>',
+        )
+      : search.trim()
       ? empty("Nothing in your library matches", `No series called “${search.trim()}”.`, `<a class="btn p" href="#/add/${encodeURIComponent(search.trim())}">Search the sites instead</a>`)
       : empty("Nothing matches this filter", "Choose another filter to see the rest of the library.");
+    const allHidden = state.series.filter(isHidden).length;
     const files = state.series.reduce((sum, series) => sum + series.downloaded_count, 0);
     return `
       ${!list.length ? nothing : table ? tableView(list) : `<div class="pg">${list.map(poster).join("")}</div>`}
       <div class="lg">${LEGEND.map(([color, label]) => `<span><b style="background:var(--${color})"></b>${label}</span>`).join("")}
-        <span class="wide end">${plural(state.series.length, "series", "series")}, ${state.series.filter((series) => series.enabled).length} monitored. ${plural(files, "file")}.</span></div>`;
+        <span class="wide end">${plural(state.series.length, "series", "series")}, ${state.series.filter((series) => series.enabled).length} monitored. ${plural(files, "file")}.${allHidden ? ` ${allHidden.toLocaleString("en-US")} NSFW hidden.` : ""}</span></div>`;
   },
   footer() {
     if (!selecting) return "";
-    const none = selected.size ? "" : "disabled";
-    return `<strong>${selected.size} selected</strong><span class="sp"></span>
-      ${selected.size === 1 ? toolButton("selected-edit", "edit", "Edit") : ""}
+    const count = chosen().length;
+    const none = count ? "" : "disabled";
+    return `<strong>${count} selected</strong><span class="sp"></span>
+      ${count === 1 ? toolButton("selected-edit", "edit", "Edit") : ""}
       ${toolButton("selected-monitor", "bookmark", "Monitor", none)}
       ${toolButton("selected-unmonitor", "close", "Unmonitor", none)}
       ${toolButton("selected-missing", "download", "Get missing", `${none} title="Download missing chapters"`)}
@@ -145,6 +159,7 @@ function poster(series) {
     <a class="po${isChosen || isOpen ? " chosen" : ""}" data-key="${series.id}" href="${seriesLink(series.id)}" ${isOpen ? 'aria-current="true"' : ""} ${selecting ? `data-click="pick-series" data-id="${series.id}" role="checkbox" aria-checked="${isChosen}"` : ""}>
       <div class="im">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" />` : `<span class="noart">${esc(series.title)}</span>`}
         ${status ? `<span class="st"><b class="${series.publication_status}"></b>${status}</span>` : ""}
+        ${series.nsfw && !selecting ? '<span class="st nsfw">NSFW</span>' : ""}
         ${selecting ? `<span class="ck${isChosen ? " y" : ""}">${isChosen ? icon("check", { size: 14 }) : ""}</span>` : ""}
       </div>
       ${progressBar(series.downloaded_count, series.wanted_count, progressColor(series))}
@@ -160,7 +175,7 @@ function tableView(list) {
       (series) => `
       <tr data-key="${series.id}">
         ${selecting ? `<td><input type="checkbox" aria-label="Select ${esc(series.title)}" data-change="pick-series" data-id="${series.id}" ${selected.has(series.id) ? "checked" : ""} /></td>` : ""}
-        <th scope="row"><a href="${seriesLink(series.id)}">${esc(series.title)}</a></th>
+        <th scope="row"><a href="${seriesLink(series.id)}">${esc(series.title)}</a>${series.nsfw ? '<span class="more">NSFW</span>' : ""}</th>
         <td class="wide">${esc(typeLabel(series))}</td>
         <td class="wide">${esc(publicationLabel(series))}</td>
         <td class="wide">${series.enabled ? "Yes" : "No"}</td>

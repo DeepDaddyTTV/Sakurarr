@@ -9,7 +9,7 @@ import { libraryPage, setLibrarySearch, visibleSeries } from "./library.js";
 import { currentPose, hasRail, onPoseChange } from "./pose.js";
 import { seriesPage } from "./series.js";
 import { applyTheme, settingsPage, systemPage } from "./settings.js";
-import { seriesLink } from "./shared.js";
+import { hideNsfw, isHidden, seriesLink } from "./shared.js";
 
 const PAGES = {
   "": libraryPage,
@@ -46,7 +46,7 @@ function route() {
 }
 
 // An open iPhone Duo shows the library on the left of the fold and one series on the right.
-export const isSplit = () => currentPose() === "open" && ["", "series"].includes(route().name) && state.series.length > 0;
+export const isSplit = () => currentPose() === "open" && ["", "series"].includes(route().name) && state.series.some((series) => route().name === "series" || !isHidden(series));
 
 let lastSeries = 0;
 
@@ -55,7 +55,8 @@ export function splitSeries() {
   if (!isSplit()) return 0;
   const { name, parameter } = route();
   if (name === "series") return Number(parameter);
-  return state.series.some((series) => series.id === lastSeries) ? lastSeries : (visibleSeries()[0] || state.series[0]).id;
+  const shown = state.series.filter((series) => !isHidden(series));
+  return shown.some((series) => series.id === lastSeries) ? lastSeries : (visibleSeries()[0] || shown[0]).id;
 }
 
 export const currentParameter = () => (isSplit() ? String(splitSeries()) : route().parameter);
@@ -159,7 +160,7 @@ export async function refresh() {
 }
 
 async function loadEverything() {
-  const [status, { series }] = await Promise.all([get("/api/status"), get("/api/series")]);
+  const [status, { series }] = await Promise.all([get(`/api/status?${hideNsfw()}`), get("/api/series")]);
   if (state.status.version && state.status.version !== status.version) {
     // The app was updated while this page was open.
     location.reload();
@@ -276,7 +277,7 @@ function closeSuggestions() {
 function showSuggestions() {
   const text = searchBox.value.trim();
   if (route().name === "" || isSplit() || !text) return closeSuggestions();
-  const found = state.series.filter((series) => titleKey(series.title).includes(titleKey(text))).slice(0, 7);
+  const found = state.series.filter((series) => !isHidden(series) && titleKey(series.title).includes(titleKey(text))).slice(0, 7);
   areas.suggestions.innerHTML = `${found.map((series) => `<a href="${seriesLink(series.id)}">${esc(series.title)}</a>`).join("")}<a class="more" href="#/add/${encodeURIComponent(text)}">${icon("search", { size: 16 })}Search the sites for “${esc(text)}”</a>`;
   areas.suggestions.hidden = false;
 }

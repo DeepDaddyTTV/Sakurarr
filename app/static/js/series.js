@@ -82,6 +82,7 @@ function hero(series) {
           <div class="ch">
             <button class="chip" type="button" data-click="series-monitor" aria-pressed="${series.enabled}" ${series.local_only ? "disabled" : ""}>${icon("bookmark", { size: 16, filled: series.enabled })}${series.enabled ? "Monitored" : "Not monitored"}</button>
             ${webLink(series.metadata_url) ? `<a class="chip" href="${esc(series.metadata_url)}" target="_blank" rel="noreferrer">${icon("link", { size: 16 })}${esc(catalogs[series.metadata_provider] || "Catalog")}</a>` : ""}
+            ${series.nsfw ? '<span class="chip">NSFW</span>' : ""}
             ${readerLinks(series)}
           </div>
           <div class="ch">
