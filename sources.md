@@ -1,7 +1,7 @@
 ---
 description: The sites Sakurarr can read, and how backup sources work.
 ---
-A source is the site chapters come from. Sakurarr reads 31 sites. You can also see them in the app, under **Settings**, **View supported sites**.
+A source is the site chapters come from. Sakurarr reads 36 sites. You can also see them in the app, under **Settings**, **View supported sites**.
 
 ## Supported sites
 
@@ -11,15 +11,18 @@ A source is the site chapters come from. Sakurarr reads 31 sites. You can also s
 | Atsumaru | [atsu.moe](https://atsu.moe/) |
 | CoffeeManga | [coffeemanga.ink](https://coffeemanga.ink/) |
 | Diva Scans | [divascans.org](https://divascans.com/) |
+| FanFox | [fanfox.net](https://fanfox.net/) |
 | Flame Comics | [flamecomics.xyz](https://flamecomics.xyz/) |
 | Flame Scans | [flamescans.lol](https://flamescans.lol/) |
 | Galaxy Manga | [galaxymanga.io](https://galaxymanga.io/) |
+| HentaiHere (NSFW) | [hentaihere.com](https://hentaihere.com/) |
 | KDT Scans | [silentquill.net](https://silentquill.net/) |
 | Kingofshojo | [kingofshojo.com](https://kingofshojo.com/) |
 | KuraManga | [kuramanga.com](https://kuramanga.com/) |
 | Lilymanga | [lilymanga.net](https://lilymanga.net/) |
 | Mangack | [mangack.com](https://mangack.com/) |
 | Mangaclash | [toonclash.com](https://toonclash.com/) |
+| MangaHere | [mangahere.cc](https://www.mangahere.cc/) |
 | Mangahot | [manhuahot.com](https://manhuahot.com/) |
 | Mangalink | [linkmanga.com](https://linkmanga.com/) |
 | MangaRead | [mangaread.org](https://mangaread.org/) |
@@ -29,6 +32,8 @@ A source is the site chapters come from. Sakurarr reads 31 sites. You can also s
 | ManhwaHub | [manhwahub.net](https://manhwahub.net/) |
 | Manhwatoon | [manhwatoon.me](https://manhwatoon.me/) |
 | ManhwaZ | [manhwaz.com](https://manhwaz.com/) |
+| nhentai (NSFW) | [nhentai.net](https://nhentai.net/) |
+| Omega Scans (NSFW) | [omegascans.org](https://omegascans.org/) |
 | OP Chapters | [opchapters.com](https://opchapters.com/manga/one-piece/) |
 | PAWMANGA | [pawmanga.com](https://pawmanga.com/) |
 | Rawkuma | [rawkuma.net](https://rawkuma.net/) |
@@ -41,9 +46,16 @@ A source is the site chapters come from. Sakurarr reads 31 sites. You can also s
 
 If a site changes how it works, checks of its series fail until Sakurarr is updated for it. A backup source keeps a series going in the meantime.
 
+### NSFW sites
+
+- Series from HentaiHere, nhentai and Omega Scans start marked as [NSFW](library.html), so they are hidden until you show NSFW series. Open **Edit** to change this for one series.
+- An nhentai gallery is added as a series with one chapter.
+- Omega Scans sells its newest chapters first. Sakurarr lists them once they are free.
+- Works labelled as sexualizing minors are left out of search and cannot be added from these sites.
+
 ## How a search picks sites
 
-**Add new** asks WeebCentral and Mangack first. It asks the other searchable sites only when those two find nothing. A few sites cannot be searched, so paste a link for those.
+**Add new** asks WeebCentral and Mangack first. It asks the other searchable sites only when those two find nothing. The NSFW sites are asked last, when no other site has the title. A few sites cannot be searched, so paste a link for those.
 
 A title found on several sites is shown once. The sites you do not pick are kept as backup sources.
 
