@@ -24,6 +24,14 @@ The number under a cover is the chapters you have out of the ones you want. The 
 - **Update all** checks every monitored series now.
 - Press <code>/</code> to jump to the search box.
 
+## NSFW series
+
+NSFW series are hidden until you ask for them. The **NSFW** button in the toolbar shows or hides them, also in Wanted, Queue and History. It appears once your library has an NSFW series, and each browser remembers your choice.
+
+A series is marked when AniList lists it as adults only, when MangaUpdates lists it as Adult or Hentai, or when it comes from a site where everything is adult. To decide yourself, open **Edit** and set **NSFW** to always or never.
+
+Hidden series are still checked and downloaded. A problem with one still shows in System.
+
 ## The page of a series
 
 {% include shot.html name="series" alt="A series page, with its details at the top and a group of chapters below." %}

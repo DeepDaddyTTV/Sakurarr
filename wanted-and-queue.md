@@ -27,3 +27,7 @@ The cross removes a chapter from the queue, even while it is downloading. It sta
 **History** lists downloads and problems, newest first. The filter shows **Main events**, **Downloads**, **Problems** or **Everything**. **History** on a series page shows only that series.
 
 The latest 10,000 entries are kept.
+
+## NSFW series
+
+Wanted, Queue and History leave out [NSFW series](library.html#nsfw-series) while they are hidden. The **NSFW** button shows them again.

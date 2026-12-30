@@ -48,6 +48,8 @@ curl -u your-name http://localhost:18080/api/wanted
 | `GET /api/chapters/{id}/file` | Get the CBZ file |
 | `GET /api/events` | History |
 
+Add `hide_nsfw=true` to `wanted`, `queue`, `events` or `status` to leave out NSFW series.
+
 ## Search and settings
 
 | Request | What it does |
