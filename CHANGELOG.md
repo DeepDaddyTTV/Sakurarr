@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.12.0
+
+### Added
+
+- NSFW series are hidden in the library until you ask for them. A new **NSFW** button shows or hides them, and works together with every filter. Wanted, Queue and History follow the same button, and so do the numbers in the menu. Your choice is remembered in each browser, and the button only appears once your library has an NSFW series.
+- Sakurarr marks a series as NSFW when AniList lists it as adults only, when MangaUpdates lists it as Adult or Hentai, or when it comes from a site where everything is adult. **Edit** has a new choice to always or never mark a series.
+
+Hidden series are still checked and downloaded as before.
+
 ## 2.11.1
 
 ### Fixed
