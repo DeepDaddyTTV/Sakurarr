@@ -27,15 +27,14 @@ qBittorrent and SABnzbd that run on Windows, outside Docker, use paths such as `
       SAKURARR_DOWNLOAD_FOLDERS: 'D:\Downloads=/downloads'
 ```
 
-Put a semicolon between several folders. This also works when a client in another container uses a different path.
+Put a semicolon between several folders. If qBittorrent normally saves somewhere else, Sakurarr uses one of these folders for its own downloads. This also works when a client in another container uses a different path.
 
 ## Connect the services
 
-1. In SABnzbd, open **Config**, **Categories** and add a category called `sakurarr`. In qBittorrent it is created for you.
-2. In Sakurarr, open **Settings** and find **Torrents and Usenet**.
-3. Enter the address and API key of Prowlarr, and the same for the download clients you use. qBittorrent has a username and password instead of a key.
-4. Press **Test all**. Each service says whether it works, and what to change if it does not.
-5. Press **Save changes**.
+1. In Sakurarr, open **Settings** and find **Torrents and Usenet**.
+2. Enter the address and API key of Prowlarr, and the same for the download clients you use. qBittorrent has a username and password instead of a key.
+3. Press **Test all**. Each service says whether it works, and what to change if it does not. This also adds a category called `sakurarr` to SABnzbd. qBittorrent gets it with the first download.
+4. Press **Save changes**.
 
 Passwords and API keys are not shown again after you save them, and they are left out of [backups](backups.html).
 
