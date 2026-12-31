@@ -26,7 +26,11 @@ EVENT_PRUNE_INTERVAL = 250
 REMOVED_FROM_QUEUE = "Removed from the queue."
 FILE_GONE = "The file is no longer on disk."
 NOT_IMPORTED = "Not in the folder when the series was imported."
-SERIES_COUNTS = """
+# Chapters that a torrent or Usenet download will bring. Nothing else downloads them meanwhile.
+IN_RELEASE = "Part of a download in the queue."
+# Settings that never leave the app, not even in a backup.
+SECRET_SETTINGS = ("prowlarr_key", "qbittorrent_password", "sabnzbd_key")
+SERIES_COUNTS = f"""
     COUNT(c.id) AS chapter_count,
     SUM(CASE WHEN c.status = 'downloading' THEN 1 ELSE 0 END) AS downloading_count,
     SUM(CASE WHEN c.status = 'downloaded' THEN 1 ELSE 0 END) AS downloaded_count,
@@ -34,7 +38,7 @@ SERIES_COUNTS = """
     SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
     SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count,
     SUM(CASE WHEN c.status = 'downloaded' OR c.monitored = 1 THEN 1 ELSE 0 END) AS wanted_count,
-    SUM(CASE WHEN c.status IN ('failed', 'skipped') AND c.monitored = 1 THEN 1 ELSE 0 END) AS missing_count,
+    SUM(CASE WHEN c.status IN ('failed', 'skipped') AND c.monitored = 1 AND c.error IS NOT '{IN_RELEASE}' THEN 1 ELSE 0 END) AS missing_count,
     SUM(COALESCE(c.file_size, 0)) AS size_bytes,
     MAX(c.downloaded_at) AS last_downloaded_at,
     (SELECT COUNT(*) FROM loose_files f WHERE f.series_id = s.id AND f.left_alone = 0) AS loose_file_count
@@ -247,6 +251,30 @@ class Store:
                     hidden INTEGER NOT NULL DEFAULT 0
                 );
 
+                -- Torrents and Usenet downloads that are not finished yet.
+                CREATE TABLE IF NOT EXISTS releases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    protocol TEXT NOT NULL,
+                    indexer TEXT NOT NULL,
+                    client_id TEXT NOT NULL,
+                    size INTEGER NOT NULL DEFAULT 0,
+                    -- downloading, importing, needs_you or failed
+                    state TEXT NOT NULL DEFAULT 'downloading',
+                    progress REAL NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    -- Chapter numbers it should bring, and what its files turned out to hold.
+                    chapters TEXT NOT NULL DEFAULT '[]',
+                    files TEXT NOT NULL DEFAULT '[]',
+                    files_chosen INTEGER NOT NULL DEFAULT 0,
+                    fill_rest INTEGER NOT NULL DEFAULT 0,
+                    -- Its name was not certain, so the person looks at the files before they are imported.
+                    confirm INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -278,6 +306,9 @@ class Store:
                 # Ask the catalogs again now instead of when the week is over.
                 self._conn.execute("UPDATE series SET metadata_checked_at = NULL")
             self._ensure_column("chapters", "file_size", "INTEGER")
+            # The volume a chapter came from, and whether its file is that whole volume.
+            self._ensure_column("chapters", "volume", "TEXT")
+            self._ensure_column("chapters", "whole_volume", "INTEGER NOT NULL DEFAULT 0")
             if self._ensure_column("chapters", "monitored", "INTEGER"):
                 self._clear_errors_of_replaced_sources()
             # Chapters saved before single-chapter monitoring: the ones that were
@@ -888,7 +919,7 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT id, series_id, chapter_key, cbz_path, downloaded_at FROM chapters
+                SELECT id, series_id, chapter_key, cbz_path, downloaded_at, whole_volume FROM chapters
                 WHERE status = 'downloaded' AND cbz_path IS NOT NULL AND cbz_path != ''
                 """
             ).fetchall()
@@ -924,7 +955,7 @@ class Store:
                     """
                     UPDATE chapters
                     SET status = 'skipped', error = ?, cbz_path = NULL, file_size = NULL,
-                        page_count = 0, downloaded_at = NULL,
+                        page_count = 0, downloaded_at = NULL, volume = NULL, whole_volume = 0,
                         monitored = CASE WHEN ? THEN 0 ELSE monitored END
                     WHERE id = ? AND series_id = ? AND status = 'downloaded' AND downloaded_at IS ?
                     """,
@@ -960,11 +991,12 @@ class Store:
                     """
                     UPDATE chapters
                     SET status = 'downloaded', error = NULL, cbz_path = :path, file_size = :size,
-                        page_count = :pages, downloaded_at = :saved_at
+                        page_count = :pages, downloaded_at = :saved_at,
+                        volume = :volume, whole_volume = :whole_volume
                     WHERE id = :id AND series_id = :series_id
                       AND status = :was_status AND downloaded_at IS :was_saved_at
                     """,
-                    {**item, "series_id": series_id},
+                    {"volume": None, "whole_volume": 0, **item, "series_id": series_id},
                 ).rowcount
             if changed:
                 self._touch_chapters(series_id)
@@ -1080,10 +1112,12 @@ class Store:
                     page_count = COALESCE(?, page_count),
                     file_size = COALESCE(?, file_size),
                     downloaded_at = COALESCE(?, downloaded_at),
+                    volume = CASE WHEN ? IS NULL THEN volume END,
+                    whole_volume = CASE WHEN ? IS NULL THEN whole_volume ELSE 0 END,
                     error = ?
                 WHERE id = ?
                 """,
-                (status, cbz_path, page_count, file_size, downloaded_at, error, chapter_id),
+                (status, cbz_path, page_count, file_size, downloaded_at, cbz_path, cbz_path, error, chapter_id),
             )
             self._touch_chapter(chapter_id)
 
@@ -1117,9 +1151,9 @@ class Store:
                 """
                 UPDATE chapters
                 SET status = 'pending', error = NULL
-                WHERE series_id = ? AND monitored = 1 AND status IN ('failed', 'skipped')
+                WHERE series_id = ? AND monitored = 1 AND status IN ('failed', 'skipped') AND error IS NOT ?
                 """,
-                (series_id,),
+                (series_id, IN_RELEASE),
             )
             self._touch_chapters(series_id)
             return int(cur.rowcount)
@@ -1204,10 +1238,11 @@ class Store:
                        s.source_url AS series_source_url, s.local_only AS local_only
                 FROM chapters c
                 JOIN series s ON s.id = c.series_id
-                WHERE c.monitored = 1 AND c.status IN ('failed', 'skipped')
+                WHERE c.monitored = 1 AND c.status IN ('failed', 'skipped') AND c.error IS NOT ?
                     AND {leave_out('c.series_id', without)}
                 ORDER BY s.title COLLATE NOCASE, c.sort_key DESC, c.id
-                """
+                """,
+                (IN_RELEASE,),
             ).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
@@ -1229,14 +1264,94 @@ class Store:
             row = self._conn.execute(
                 f"""
                 SELECT
-                    COALESCE(SUM(monitored = 1 AND status IN ('failed', 'skipped')), 0) AS wanted,
+                    COALESCE(SUM(monitored = 1 AND status IN ('failed', 'skipped') AND error IS NOT ?), 0) AS wanted,
                     COALESCE(SUM(status IN ('pending', 'downloading')), 0) AS queue
                 FROM chapters
                 WHERE series_id != ? AND {leave_out("series_id", without)}
                 """,
-                (being_read,),
+                (IN_RELEASE, being_read),
             ).fetchone()
-        return {"wanted": int(row["wanted"]), "queue": int(row["queue"])}
+        return {"wanted": int(row["wanted"]), "queue": int(row["queue"]) + len(self.list_releases(without=without))}
+
+    # ---------- torrents and Usenet ----------
+
+    def add_release(self, series_id: int, values: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT INTO releases (series_id, title, label, protocol, indexer, client_id, size, chapters, fill_rest, confirm, created_at)
+                VALUES (:series_id, :title, :label, :protocol, :indexer, :client_id, :size, :chapters, :fill_rest, :confirm, :created_at)
+                """,
+                {
+                    **values,
+                    "series_id": series_id,
+                    "chapters": json.dumps(values["chapters"]),
+                    "fill_rest": 1 if values["fill_rest"] else 0,
+                    "confirm": 1 if values["confirm"] else 0,
+                    "created_at": utc_now(),
+                },
+            )
+            release_id = int(cur.lastrowid)
+        return self.get_release(release_id) or {}
+
+    def _release(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {**dict(row), "chapters": json.loads(row["chapters"]), "files": json.loads(row["files"])}
+
+    def list_releases(self, *, without: Iterable[int] = ()) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT r.*, s.title AS series_title FROM releases r JOIN series s ON s.id = r.series_id
+                WHERE {leave_out("r.series_id", without)} ORDER BY r.id
+                """
+            ).fetchall()
+        return [self._release(row) for row in rows]
+
+    def get_release(self, release_id: int) -> dict[str, Any] | None:
+        return next((item for item in self.list_releases() if item["id"] == release_id), None)
+
+    def update_release(self, release_id: int, **values: Any) -> None:
+        """Change a release. One that was removed meanwhile stays removed."""
+        saved = {name: json.dumps(value) if name in {"chapters", "files"} else value for name, value in values.items()}
+        columns = ", ".join(f"{name} = :{name}" for name in saved)
+        with self._lock, self._conn:
+            self._conn.execute(f"UPDATE releases SET {columns} WHERE id = :release_id", {**saved, "release_id": release_id})
+
+    def delete_release(self, release_id: int) -> bool:
+        with self._lock, self._conn:
+            return bool(self._conn.execute("DELETE FROM releases WHERE id = ?", (release_id,)).rowcount)
+
+    def reserve_chapters(self, series_id: int, chapter_keys: Iterable[str]) -> int:
+        """Leave these chapters to a release, unless one is already being downloaded."""
+        keys = set(chapter_keys)
+        return self._mark_release_chapters(series_id, keys, IN_RELEASE, "(status = 'pending' OR (monitored = 1 AND status IN ('failed', 'skipped')))")
+
+    def give_back_chapters(self, series_id: int, chapter_keys: Iterable[str], reason: str) -> int:
+        """List chapters as missing again after a release did not bring them."""
+        return self._mark_release_chapters(series_id, set(chapter_keys), reason, f"status = 'skipped' AND error = '{IN_RELEASE}'")
+
+    def _mark_release_chapters(self, series_id: int, keys: set[str], error: str, condition: str) -> int:
+        changed = 0
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                f"SELECT id, chapter_key FROM chapters WHERE series_id = ? AND {condition}", (series_id,)
+            ).fetchall()
+            for row in rows:
+                if canonical_chapter_key(row["chapter_key"]) in keys:
+                    changed += self._conn.execute(
+                        "UPDATE chapters SET status = 'skipped', error = ? WHERE id = ?", (error, row["id"])
+                    ).rowcount
+            if changed:
+                self._touch_chapters(series_id)
+        return changed
+
+    def reserved_chapters(self) -> dict[int, set[str]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT series_id, chapter_key FROM chapters WHERE error = ?", (IN_RELEASE,)).fetchall()
+        found: dict[int, set[str]] = {}
+        for row in rows:
+            found.setdefault(int(row["series_id"]), set()).add(canonical_chapter_key(row["chapter_key"]))
+        return found
 
     def set_publication_info(self, series_id: int, status: str, comic_type: str, nsfw: bool | None = None) -> None:
         """Save catalog details, keeping the last known ones when a lookup has none."""
@@ -1366,6 +1481,7 @@ class Store:
                 for row in self._conn.execute(
                     "SELECT key, value FROM settings ORDER BY key"
                 ).fetchall()
+                if row["key"] not in SECRET_SETTINGS
             ]
             series = [
                 self._row_to_dict(row)
@@ -1406,7 +1522,8 @@ class Store:
             self._conn.execute("DELETE FROM events")
             self._conn.execute("DELETE FROM chapters")
             self._conn.execute("DELETE FROM series")
-            self._conn.execute("DELETE FROM settings")
+            secret = ", ".join("?" for _ in SECRET_SETTINGS)
+            self._conn.execute(f"DELETE FROM settings WHERE key NOT IN ({secret})", SECRET_SETTINGS)
             self._touch_all_chapters()
 
             if snapshot["settings"]:
@@ -1415,6 +1532,7 @@ class Store:
                     [
                         (row["key"], row["value"])
                         for row in snapshot["settings"]
+                        if row["key"] not in SECRET_SETTINGS
                     ],
                 )
 
@@ -1474,9 +1592,9 @@ class Store:
                     INSERT INTO chapters (
                         id, series_id, source_url, chapter_key, sort_key, display_title,
                         status, cbz_path, page_count, discovered_at, downloaded_at, error,
-                        monitored
+                        monitored, volume, whole_volume
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1493,6 +1611,8 @@ class Store:
                             row["downloaded_at"],
                             row["error"],
                             1 if row["monitored"] else 0,
+                            row["volume"],
+                            1 if row["whole_volume"] else 0,
                         )
                         for row in snapshot["chapters"]
                     ],
@@ -1756,6 +1876,8 @@ class Store:
                     "monitored": status != "skipped"
                     if row.get("monitored") is None
                     else self._coerce_bool(row["monitored"], "Chapter monitored"),
+                    "volume": self._optional_text(row.get("volume")),
+                    "whole_volume": self._coerce_bool(row.get("whole_volume") or 0, "Chapter whole_volume"),
                 }
             )
         return normalized
@@ -1875,6 +1997,7 @@ class Store:
             "local_only",
             "monitored",
             "series_enabled",
+            "whole_volume",
         ):
             if key in data:
                 data[key] = bool(data[key])

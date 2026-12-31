@@ -2,6 +2,7 @@
 
 import { confirmAction, dateTime, empty, esc, get, icon, notify, on, options, pill, plural, post, remember, remembered, shortDate, toolButton } from "./core.js";
 import { chapterName, findSeries, hiddenNote, hideNsfw, nsfwButton, progressBar, seriesLink, siteName } from "./shared.js";
+import { discardReleases } from "./releases.js";
 import { currentParameter, refresh, render } from "./main.js";
 
 const checkbox = (action, id, ticked, label) =>
@@ -125,7 +126,8 @@ on("change", {
 let queue = null;
 const queuePicked = new Set();
 
-const queueList = () => (queue ? [...queue.downloading, ...queue.pending] : []);
+// Torrents and Usenet downloads have negative numbers here, so that they never mix with chapters.
+const queueList = () => (queue ? [...queue.releases.map((release) => ({ ...release, release: release.id, id: -release.id })), ...queue.downloading, ...queue.pending] : []);
 const pickedQueue = () => queueList().filter((chapter) => queuePicked.has(chapter.id)).map((chapter) => chapter.id);
 
 export const queuePage = {
@@ -143,8 +145,8 @@ export const queuePage = {
     const list = queueList();
     if (!list.length) return empty("The queue is empty", `New chapters appear here while they download.${hiddenNote()}`);
     const all = list.every((chapter) => queuePicked.has(chapter.id));
-    const total = queue.downloading_count + queue.pending_count;
-    return `${queue.spaced_sites.map(spacedNote).join("")}<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map(queueRow).join("")}</tbody></table></div>
+    const total = queue.releases.length + queue.downloading_count + queue.pending_count;
+    return `${queue.spaced_sites.map(spacedNote).join("")}<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map((item) => (item.release ? releaseRow(item) : queueRow(item))).join("")}</tbody></table></div>
       ${total > list.length ? `<p class="sub">Showing the first ${list.length} of ${total.toLocaleString("en-US")}.</p>` : ""}`;
   },
   leave: () => queuePicked.clear(),
@@ -154,6 +156,20 @@ function spacedNote({ site, bulk, paused, count, next, last }) {
   const name = esc(siteName(`https://${site}`) || site);
   const waiting = count === 1 ? `1 chapter is waiting. It starts in ${next}.` : `${count.toLocaleString("en-US")} chapters are waiting. The next one starts in ${next}${next === last ? "" : `, and the last in about ${last}`}.`;
   return `<div class="alert note" data-key="site-${esc(site)}-${bulk}">${icon("history", { size: 20 })}<div><strong>${name} downloads are ${paused ? "paused" : "spaced out"}</strong><p>${paused ? "The site refused too many requests. " : ""}${waiting}</p></div><a class="btn" href="#/settings">Change</a></div>`;
+}
+
+const RELEASE_STATES = { downloading: ["Downloading", "purple"], importing: ["Importing", "purple"], needs_you: ["Needs you", "amber"], failed: ["Failed", "red"] };
+
+function releaseRow(item) {
+  const [status, color] = RELEASE_STATES[item.state];
+  const action = { needs_you: ["release-choose", "Choose chapters"], failed: ["release-retry", "Try again"] }[item.state];
+  const button = (className) => (action ? `<button class="${className}" type="button" data-click="${action[0]}" data-id="${item.release}">${action[1]}</button>` : "");
+  const note = item.note || "Starting";
+  return `<tr data-key="${item.id}"><td>${checkbox("queue-pick", item.id, queuePicked.has(item.id), `Select ${item.series_title} ${item.label}`)}</td>
+    <th scope="row"><a href="${seriesLink(item.series_id)}">${esc(item.series_title)}</a><span class="why phone${item.state === "failed" ? "" : " calm"}">${esc(note)}</span>${button("linkish phone")}</th><td class="key" title="${esc(item.title)}">${esc(item.label)}<span class="under">${esc(item.count)}</span></td><td class="wide n">${esc(item.client)}<span class="under">${esc(item.indexer)}</span></td>
+    <td>${pill(status, color)}</td>
+    <td class="wide">${action ? `<div class="needs"><span class="n">${esc(note)}</span>${button("btn")}</div>` : `<div class="meter long">${progressBar(item.progress, 1, "purple")}<span class="n">${esc(note)}</span></div>`}</td>
+    <td class="act">${item.state === "importing" ? "" : rowButton("queue-remove", item.id, "close", "Remove from queue")}</td></tr>`;
 }
 
 function queueRow(chapter) {
@@ -168,10 +184,13 @@ function queueRow(chapter) {
     <td class="act">${chapter.removing ? "" : rowButton("queue-remove", chapter.id, "close", "Remove from queue")}</td></tr>`;
 }
 
-async function removeFromQueue(ids) {
-  await post("/api/queue/remove", { chapter_ids: ids });
+async function removeFromQueue(picked) {
+  const releases = queueList().filter((item) => item.release && picked.includes(item.id));
+  if (releases.length && !(await discardReleases(releases.map((item) => ({ id: item.release, title: item.title }))))) return;
+  const ids = picked.filter((id) => id > 0);
+  if (ids.length) await post("/api/queue/remove", { chapter_ids: ids });
   queuePicked.clear();
-  notify(`Removed ${plural(ids.length, "chapter")} from the queue. ${ids.length === 1 ? "It stays" : "They stay"} in Wanted.`);
+  if (ids.length) notify(`Removed ${plural(ids.length, "chapter")} from the queue. ${ids.length === 1 ? "It stays" : "They stay"} in Wanted.`);
   await refresh();
 }
 

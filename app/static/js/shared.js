@@ -84,7 +84,11 @@ export function chapterSubtitle(seriesTitle, chapter) {
   return rest === chapterName(chapter) ? "" : rest;
 }
 
+// A torrent or Usenet download in the queue brings this chapter.
+export const isInRelease = (chapter) => chapter.status === "skipped" && chapter.error === "Part of a download in the queue.";
+
 export function chapterStatus(chapter) {
+  if (isInRelease(chapter)) return pill("Queued", "purple", chapter.error);
   switch (chapter.status) {
     case "downloaded":
       return pill("CBZ", "green", "Downloaded");

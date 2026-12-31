@@ -59,7 +59,13 @@ def overwritten_ids(files: list[dict[str, Any]]) -> set[int]:
         number = canonical_chapter_key(last["chapter_key"])
         # A file called "237-238" holds both, and a person linked it to both.
         together = {number, *chapter_range(Path(str(last["cbz_path"])).name)}
-        others = [item for item in sharing if canonical_chapter_key(item["chapter_key"]) not in together]
+        # So does a whole volume that was imported as one file.
+        others = [
+            item
+            for item in sharing
+            if canonical_chapter_key(item["chapter_key"]) not in together
+            and not (item.get("whole_volume") and last.get("whole_volume"))
+        ]
         if others and is_on_disk(Path(str(last["cbz_path"]))) is False:
             others = sharing
         overwritten.update(int(item["id"]) for item in others)

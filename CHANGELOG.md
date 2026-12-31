@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.17.0
+
+### Added
+
+- **Search releases** on a series page finds torrents and Usenet releases through Prowlarr. It reads which volumes and chapters each one holds, and lists the ones that fill the most missing chapters first. Downloads go to qBittorrent or SABnzbd, in a category of their own called `sakurarr`. Connect and test all three in **Settings**, under **Torrents and Usenet**.
+- A volume becomes one CBZ per chapter when its page names say where each chapter starts. Any other volume stays one file, and its chapters come from MangaDex's volume list.
+- When Sakurarr cannot tell which chapters are in a file, or is not certain about a release, the queue says **Needs you**. Nothing is imported until you choose the chapters.
+- Chapters a release does not have can come from the series' own source. Chapters that already have a file are never replaced.
+- Torrents stay in qBittorrent and go on seeding, unless you choose to remove them. Usenet downloads are cleared once every file is imported.
+- CBR files in a download are read as well.
+
+Sakurarr needs to see the folder that qBittorrent and SABnzbd save to, under the same path as they do. Passwords and API keys are left out of the backup you can download.
+
 ## 2.16.1
 
 ### Fixed

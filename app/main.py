@@ -26,9 +26,11 @@ from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
+from .release_clients import CATEGORY, QBittorrent, Sabnzbd, ServiceError
+from .releases import Releases, test_client, test_prowlarr, test_service
 from .site_limits import SiteLimits, plain_duration
 from .source_compare import MOST_SITES, SourceCompare, find_more
-from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
+from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, SECRET_SETTINGS, Store, canonical_chapter_key
 
 
 def read_option(name: str) -> str:
@@ -64,6 +66,13 @@ CHOICE_SETTINGS = {
     "show_found_count": ("yes", "no"),
     "rate_limited_downloads": ("no", "yes"),
     "download_gap_minutes": ("5", "15", "30", "60"),
+    "release_after": ("keep", "remove"),
+}
+# Prowlarr and the download clients. Clearing an address clears the rest of that service.
+SERVICE_SETTINGS = {
+    "prowlarr_url": ("prowlarr_key",),
+    "qbittorrent_url": ("qbittorrent_username", "qbittorrent_password"),
+    "sabnzbd_url": ("sabnzbd_key",),
 }
 METADATA_PROVIDERS = [
     {"id": "anilist", "name": "AniList"},
@@ -179,6 +188,12 @@ library_import = LibraryImport(
     work_dir=WORK_DIR,
     provider=lambda: store.get_setting("default_metadata_provider") or DEFAULT_METADATA_PROVIDER,
     on_imported=lambda series_id: finish_import(series_id),
+)
+releases = Releases(
+    store,
+    downloader,
+    run_in_background=lambda work: run_in_background(work),
+    schedule_download=lambda series_id: schedule_download(series_id),
 )
 monitor_task: asyncio.Task[None] | None = None
 background_tasks: set[asyncio.Task[None]] = set()
@@ -374,7 +389,64 @@ class NamingFormatUpdate(BaseModel):
     naming_format: str | None = Field(default=None, max_length=180)
 
 
-class SettingsUpdate(BaseModel):
+class ServiceSettings(BaseModel):
+    """Prowlarr, qBittorrent and SABnzbd. A field that is not given, or an empty secret, stays as it is."""
+
+    prowlarr_url: str | None = Field(default=None, max_length=600)
+    prowlarr_key: str | None = Field(default=None, max_length=200)
+    qbittorrent_url: str | None = Field(default=None, max_length=600)
+    qbittorrent_username: str | None = Field(default=None, max_length=200)
+    qbittorrent_password: str | None = Field(default=None, max_length=500)
+    sabnzbd_url: str | None = Field(default=None, max_length=600)
+    sabnzbd_key: str | None = Field(default=None, max_length=200)
+
+    @field_validator("prowlarr_url", "qbittorrent_url", "sabnzbd_url")
+    @classmethod
+    def complete_address(cls, value: str | None) -> str | None:
+        cleaned = str(value or "").strip().rstrip("/")
+        if not cleaned:
+            return value if value is None else ""
+        if "://" not in cleaned:
+            cleaned = f"http://{cleaned}"
+        parts = urlparse(cleaned)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("Enter an address such as http://prowlarr:9696.")
+        return cleaned
+
+    def merged(self) -> dict[str, str]:
+        """The values as they will be once these are saved."""
+        values = {}
+        for address, others in SERVICE_SETTINGS.items():
+            for name in (address, *others):
+                given = getattr(self, name)
+                is_unchanged = given is None or (name in SECRET_SETTINGS and not given.strip())
+                values[name] = (store.get_setting(name) or "") if is_unchanged else given.strip()
+            if not values[address]:
+                values.update(dict.fromkeys(others, ""))
+        return values
+
+
+class ReleaseSearch(BaseModel):
+    query: str = Field(default="", max_length=200)
+
+
+class ReleaseChoice(BaseModel):
+    search_id: str = Field(max_length=64)
+    index: int = Field(ge=0)
+    fill_rest: bool = False
+
+
+class ReleaseFileChoice(BaseModel):
+    action: Literal["chapters", "extra", "leave"]
+    first: str = Field(default="", max_length=12)
+    last: str = Field(default="", max_length=12)
+
+
+class ReleaseFileChoices(BaseModel):
+    files: list[ReleaseFileChoice] = Field(min_length=1, max_length=5000)
+
+
+class SettingsUpdate(ServiceSettings):
     default_naming_format: str = Field(
         default=DEFAULT_NAMING_FORMAT,
         min_length=1,
@@ -393,6 +465,7 @@ class SettingsUpdate(BaseModel):
     show_found_count: Literal["yes", "no"] | None = None
     rate_limited_downloads: Literal["no", "yes"] | None = None
     download_gap_minutes: Literal["5", "15", "30", "60"] | None = None
+    release_after: Literal["keep", "remove"] | None = None
 
     @field_validator("default_metadata_provider")
     @classmethod
@@ -582,6 +655,7 @@ async def startup() -> None:
             f"Recovered {chapter_count} interrupted download(s) after restart.",
         )
     apply_download_pace()
+    releases.recover()
     resume_queue()
     run_in_background(record_missing_file_sizes())
     run_in_background(refresh_publication_info())
@@ -627,6 +701,15 @@ async def get_settings() -> dict[str, Any]:
         "scan_time_zone": "America/New_York",
         "library_roots": [str(path) for path in LIBRARY_ROOTS],
         **{name: choice_setting(name) for name in CHOICE_SETTINGS},
+        # Passwords and API keys never leave the server again: only whether there is one.
+        **{
+            f"{name}_saved" if name in SECRET_SETTINGS else name: bool(value) if name in SECRET_SETTINGS else value
+            for address, others in SERVICE_SETTINGS.items()
+            for name in (address, *others)
+            for value in [store.get_setting(name) or ""]
+        },
+        "release_category": CATEGORY,
+        "releases_ready": releases.is_ready(),
         "hidden_folders": [item["path"] for item in store.list_found_folders() if item["hidden"]],
     }
 
@@ -746,8 +829,26 @@ async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
     for name in CHOICE_SETTINGS:
         if getattr(payload, name) is not None:
             store.set_setting(name, getattr(payload, name))
+    for name, value in payload.merged().items():
+        store.set_setting(name, value)
     apply_download_pace()
+    releases.wake()
     return await get_settings()
+
+
+@app.post("/api/settings/test-services")
+async def test_services(payload: ServiceSettings) -> dict[str, Any]:
+    """Try the connections with the values in the form, before they are saved."""
+    values = payload.merged()
+    tests = {}
+    if values["prowlarr_url"]:
+        tests["prowlarr"] = test_service(lambda: test_prowlarr(values["prowlarr_url"], values["prowlarr_key"]))
+    if values["qbittorrent_url"]:
+        torrents = QBittorrent(values["qbittorrent_url"], values["qbittorrent_username"], values["qbittorrent_password"])
+        tests["qbittorrent"] = test_service(lambda: test_client(torrents))
+    if values["sabnzbd_url"]:
+        tests["sabnzbd"] = test_service(lambda: test_client(Sabnzbd(values["sabnzbd_url"], values["sabnzbd_key"])))
+    return dict(zip(tests, await asyncio.gather(*tests.values())))
 
 
 @app.get("/api/library/export")
@@ -779,6 +880,7 @@ async def import_library(payload: dict[str, Any]) -> dict[str, Any]:
         ) from exc
     store.recover_interrupted_downloads()
     apply_download_pace()
+    releases.recover()
     resume_queue()
     run_in_background(record_missing_file_sizes())
     return {
@@ -1345,8 +1447,67 @@ async def check_bulk_source(series_id: int, url: str) -> dict[str, int]:
 async def delete_series(series_id: int) -> dict[str, bool]:
     if not store.get_series(series_id):
         raise HTTPException(status_code=404, detail="Series not found.")
+    unfinished = [item for item in store.list_releases() if int(item["series_id"]) == series_id]
     store.delete_series(series_id)
+    if unfinished:
+        run_in_background(releases.series_deleted(unfinished))
     return {"ok": True}
+
+
+# ---------- torrents and Usenet ----------
+
+
+def require_series(series_id: int) -> dict[str, Any]:
+    series = store.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found.")
+    return series
+
+
+@app.exception_handler(ServiceError)
+async def service_failed(_: Request, exc: ServiceError) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/api/series/{series_id}/releases/search")
+async def search_releases(series_id: int, payload: ReleaseSearch) -> dict[str, Any]:
+    return await releases.search(require_series(series_id), payload.query)
+
+
+@app.post("/api/series/{series_id}/releases/files")
+async def check_release_files(series_id: int, payload: ReleaseChoice) -> dict[str, Any]:
+    return await releases.check_files(require_series(series_id), payload.search_id, payload.index)
+
+
+@app.post("/api/series/{series_id}/releases")
+async def download_release(series_id: int, payload: ReleaseChoice) -> dict[str, Any]:
+    release = await releases.grab(require_series(series_id), payload.search_id, payload.index, payload.fill_rest)
+    return {"id": release["id"], "title": release["title"]}
+
+
+@app.get("/api/releases/{release_id}/files")
+async def get_release_files(release_id: int) -> dict[str, Any]:
+    return releases.files_to_choose(release_id)
+
+
+@app.post("/api/releases/{release_id}/files")
+async def import_release_files(release_id: int, payload: ReleaseFileChoices) -> dict[str, bool]:
+    try:
+        releases.choose(release_id, [(item.action, item.first, item.last) for item in payload.files])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/releases/{release_id}/retry")
+async def retry_release(release_id: int) -> dict[str, bool]:
+    await releases.try_again(release_id)
+    return {"ok": True}
+
+
+@app.delete("/api/releases/{release_id}")
+async def discard_release(release_id: int) -> dict[str, str]:
+    return {"warning": await releases.discard(release_id)}
 
 
 @app.post("/api/series/{series_id}/enabled")
@@ -1778,6 +1939,7 @@ async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]
         chapter["wait"] = waits.get(int(chapter["id"]), "")
     counts = store.chapter_status_counts(without=without)
     return {
+        "releases": releases.queue(without=without),
         "spaced_sites": spaced_sites,
         "downloading": downloading,
         "pending": pending,
