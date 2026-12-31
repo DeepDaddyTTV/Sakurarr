@@ -26,6 +26,16 @@ Sakurarr looks through your library folders for files you add, rename or remove 
 - **Daily check:** when every monitored series is checked. The time is always Eastern time, whatever `TZ` is set to.
 - **View supported sites:** the full list, with links.
 
+## Downloads
+
+**Rate-limited downloads** helps with sites that block you for a while when you download too many chapters at once. It is off until you turn it on.
+
+- After 15 chapters from one site in 24 hours, the next ones start 5, 15, 30 or 60 minutes apart. A few new chapters at a time still download right away.
+- A [bulk source](sources.html#bulk-downloads) you chose for a series runs at full speed.
+- Atsumaru is always spaced out, even with this off. Two [Docker settings](docker-settings.html) change its pace.
+
+It makes a block less likely, but cannot rule one out. If a site still refuses, Sakurarr [pauses it](troubleshooting.html#downloads-from-a-site-are-paused).
+
 ## Connect
 
 Enter the address of Kavita or Komga to get a **Read in** button on every series page. `{series}` in the address becomes the title, so a search link works well:

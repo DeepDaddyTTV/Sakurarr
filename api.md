@@ -26,6 +26,7 @@ curl -u your-name http://localhost:18080/api/wanted
 | `PUT /api/series/{id}` | Change a series |
 | `DELETE /api/series/{id}` | Delete a series. The CBZ files stay on disk |
 | `GET /api/series/{id}/chapters` | List its chapters |
+| `GET /api/series/{id}/bulk-check?url=…` | Count its missing chapters that another source has |
 | `POST /api/series/{id}/check` | Look for new chapters |
 | `POST /api/series/{id}/download-missing` | Queue its monitored chapters without a file |
 | `POST /api/series/{id}/enabled` | Monitor it or stop, with `{"enabled": true}` |

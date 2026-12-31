@@ -22,6 +22,8 @@ Three pages follow a chapter from missing to done, across the whole library.
 
 The cross removes a chapter from the queue, even while it is downloading. It stays in **Wanted** until you download it or stop monitoring it. The queue continues after a restart.
 
+When a site is spaced out or paused, a note at the top says why, and each of its chapters shows when it starts.
+
 ## History
 
 **History** lists downloads and problems, newest first. The filter shows **Main events**, **Downloads**, **Problems** or **Everything**. **History** on a series page shows only that series.

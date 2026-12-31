@@ -24,6 +24,7 @@ The page of the new series opens. Its chapters appear once the source has been r
 | **Root folder** | Where the series is saved. It gets its own folder inside. |
 | **Monitor** | **All chapters** downloads everything. **New chapters only** lists the older ones without downloading them. **None** only lists chapters. |
 | **Source** | The site checked first. If the title is on several sites, the others are kept as backup sources. |
+| **Bulk downloads from** | Appears when the title is on several sites. A site for big downloads, such as the first one. See [Bulk downloads](sources.html#bulk-downloads). |
 | **Preferred translator** | Appears for Atsumaru only. Chapters this group did not translate use Atsumaru's own choice. |
 | **Download missing chapters now** | When it is off, missing chapters wait for the next daily check. |
 

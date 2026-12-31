@@ -66,7 +66,15 @@ A series can have up to 8 backup sources. They do two jobs:
 - They fill in chapters the main source does not have.
 - They take over when the main source cannot be read.
 
-When both have the same chapter, the main source is used. To add one, open the series, press **Edit**, and paste its link under **Backup sources**, one on each line.
+When both have the same chapter, the main source is used, unless you chose a bulk source. To add one, open the series, press **Edit**, and paste its link under **Backup sources**, one on each line.
+
+## Bulk downloads
+
+Some sites refuse big downloads. In **Edit**, choose one of the backup sources under **Bulk downloads from** to use it when more than 5 chapters of the series are waiting.
+
+- The main source still decides the chapter list, and supplies new chapters.
+- Only chapters with the same number come from the bulk source. The others, and any it cannot deliver, come from the main source.
+- **Edit** compares the two lists and shows how many of the missing chapters match. If only a few do, the sites number the series differently, so choose another one.
 
 ## Links that work
 
