@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import zipfile
+from collections import Counter
 from collections.abc import Coroutine
 from datetime import datetime, time, timedelta, timezone
 from functools import cache
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .downloader import PAGE_SUFFIXES, MangaDownloader, render_naming_template, resolve_library_folder
 from . import auth, catalog, health, scraper
-from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
+from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name, name_chapters
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
 from .release_clients import CATEGORY, QBittorrent, Sabnzbd, ServiceError, read_folder_map
@@ -53,6 +54,7 @@ if bool(AUTH_USERNAME) != bool(AUTH_PASSWORD):
     raise RuntimeError("Set both AUTH_USERNAME and AUTH_PASSWORD, or neither.")
 IMPORT_BACKUPS_TO_KEEP = 10
 HEALTH_CACHE_SECONDS = 60
+MOST_BACKUP_SOURCES = 8
 PUBLICATION_INFO_DAYS = 7
 DEFAULT_METADATA_PROVIDER = "anilist"
 DEFAULT_SCAN_TIME = "20:00"
@@ -299,7 +301,7 @@ def require_title(value: str) -> str:
 class SeriesCreate(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     source_url: str = Field(default="", max_length=500)
-    backup_source_urls: list[str] = Field(default_factory=list, max_length=8)
+    backup_source_urls: list[str] = Field(default_factory=list, max_length=MOST_BACKUP_SOURCES)
     # One of the backup sources, used when many chapters are waiting.
     bulk_source_url: str = Field(default="", max_length=500)
     folder: str = Field(default="", max_length=240)
@@ -492,6 +494,29 @@ class ChapterMonitoring(ChapterSelection):
 
 class QueueRemoval(ChapterSelection):
     stop_monitoring: bool = False
+
+
+class SourceMove(ChapterSelection):
+    """Waiting chapters of one series, and the source they should come from."""
+
+    series_id: int
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def require_supported_site(cls, value: str) -> str:
+        if not scraper.host_is_supported(value):
+            raise ValueError("This site is not supported.")
+        return value.strip()
+
+
+class SourceMoves(BaseModel):
+    moves: list[SourceMove] = Field(min_length=1, max_length=1_000)
+    remove_rest: bool = False
+
+
+class SiteToSearch(BaseModel):
+    site: str = Field(min_length=1, max_length=200)
 
 
 class SourcesToCompare(BaseModel):
@@ -1858,6 +1883,75 @@ async def remove_from_queue(payload: QueueRemoval) -> dict[str, Any]:
     return {"removed": removed}
 
 
+def series_of_move(move: SourceMove) -> dict[str, Any]:
+    series = store.get_series(move.series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found.")
+    return series
+
+
+def chapters_of_move(move: SourceMove) -> list[dict[str, Any]]:
+    return [chapter for chapter in find_chapters(move.chapter_ids) if chapter["series_id"] == move.series_id]
+
+
+@app.post("/api/queue/source-check")
+async def check_move(move: SourceMove) -> dict[str, Any]:
+    """Which of a series' waiting chapters another source has under the same number."""
+    series = series_of_move(move)
+    try:
+        numbers = await downloader.addresses_on(series, move.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    waiting = downloader.not_yet_on(move.url, chapters_of_move(move))
+    lacking = [item["chapter_key"] for item in waiting if canonical_chapter_key(item["chapter_key"]) not in numbers]
+    return {"waiting": len(waiting), "found": len(waiting) - len(lacking), "lacking": name_chapters(lacking) if lacking else ""}
+
+
+@app.post("/api/queue/move")
+async def move_queue(payload: SourceMoves) -> dict[str, Any]:
+    """Download waiting chapters from another source of their series."""
+    moved = removed = 0
+    problems = []
+    for move in payload.moves:
+        series = series_of_move(move)
+        known = [series["source_url"], *series["backup_source_urls"]]
+        is_new = backup_named(move.url, known) is None
+        try:
+            if is_new and len(series["backup_source_urls"]) >= MOST_BACKUP_SOURCES:
+                raise ValueError(f"It already has {MOST_BACKUP_SOURCES} backup sources.")
+            counts = await downloader.move_chapters(
+                series, move.url, chapters_of_move(move), remove_rest=payload.remove_rest
+            )
+        except ValueError as exc:
+            problems.append(f"{series['title']}: {exc}")
+            continue
+        if is_new and counts[0]:
+            store.add_backup_source(move.series_id, move.url)
+            store.add_event(move.series_id, None, "info", f"Added backup source {scraper.url_site(move.url)}.")
+        moved += counts[0]
+        removed += counts[1]
+        schedule_download(move.series_id)
+    return {"moved": moved, "removed": removed, "problems": problems}
+
+
+@app.post("/api/series/{series_id}/find-source")
+async def find_source(series_id: int, payload: SiteToSearch) -> dict[str, Any]:
+    """Look for a series on one more site."""
+    series = store.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found.")
+    if payload.site in downloader.site_limits.paused():
+        raise HTTPException(status_code=502, detail="It is refusing requests at the moment. Try again later.")
+    titles = list(dict.fromkeys(filter(None, (series["title"], series["metadata_title"]))))
+    known = [url for url in (series["source_url"], *series["backup_source_urls"]) if url]
+    # Sites search for the first title only.
+    for first in titles:
+        found = await find_more([first, *titles], known, only=payload.site)
+        if found:
+            return {"source": found[0]}
+    return {"source": None}
+
+
 @app.get("/api/status")
 async def get_status(hide_nsfw: bool = False) -> dict[str, Any]:
     """The small numbers in the menu, cheap enough to ask for every few seconds."""
@@ -1920,7 +2014,8 @@ async def find_problems(*, fresh: bool = False) -> list[dict[str, Any]]:
 
 
 @app.get("/api/queue")
-async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]:
+async def get_queue(limit: int = 120, hide_nsfw: bool = False, site: str = "") -> dict[str, Any]:
+    """What is downloading and waiting. ``site`` leaves only what comes from there, or from a download client."""
     without = hidden_series(hide_nsfw)
     bounded = max(10, min(limit, 250))
     downloading = [
@@ -1931,22 +2026,31 @@ async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]
         chapter_id = int(chapter["id"])
         chapter["pages_done"], chapter["pages_total"] = downloader.page_progress.get(chapter_id, (0, 0))
         chapter["removing"] = downloader.is_being_removed(chapter_id)
-    pending = [
-        decorate_chapter(chapter)
-        for chapter in store.list_queue_items(("pending",), limit=bounded, without=without)
-    ]
-    waits, spaced_sites = plan_queue(store.list_queue_items(("pending",), without=without))
+    pending = store.list_queue_items(("pending",), without=without)
+    waits, spaced_sites = plan_queue(pending)
     for chapter in (*downloading, *pending):
         chapter["download_site"] = downloader.download_site(chapter)[0]
+    in_clients = releases.queue(without=without)
+    sites = Counter(chapter["download_site"] for chapter in (*downloading, *pending))
+    sites.update(release["client"] for release in in_clients)
+    if site:
+        downloading, pending = ([item for item in items if item["download_site"] == site] for items in (downloading, pending))
+        in_clients = [release for release in in_clients if release["client"] == site]
+    shown = [decorate_chapter(chapter) for chapter in pending[:bounded]]
+    for chapter in (*downloading, *shown):
         chapter["wait"] = waits.get(int(chapter["id"]), "")
-    counts = store.chapter_status_counts(without=without)
+        series = {"source_url": chapter["series_source_url"], "backup_source_urls": chapter.pop("backup_source_urls")}
+        chapter["source_kind"] = downloader.source_kind(chapter, series)
     return {
-        "releases": releases.queue(without=without),
+        "releases": in_clients,
         "spaced_sites": spaced_sites,
+        "sites": [{"site": name, "count": count} for name, count in sites.most_common()],
         "downloading": downloading,
-        "pending": pending,
-        "downloading_count": counts.get("downloading", 0),
-        "pending_count": counts.get("pending", 0),
+        "pending": shown,
+        # The waiting chapters past the limit, so that all of them can be selected.
+        "more_pending": [{name: item[name] for name in ("id", "series_id", "download_site")} for item in pending[bounded:]],
+        "downloading_count": len(downloading),
+        "pending_count": len(pending),
     }
 
 

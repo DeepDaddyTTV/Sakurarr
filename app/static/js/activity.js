@@ -1,7 +1,8 @@
 // Wanted, Queue and History: chapters across the whole library.
 
 import { confirmAction, dateTime, empty, esc, get, icon, notify, on, options, pill, plural, post, remember, remembered, shortDate, toolButton } from "./core.js";
-import { chapterName, findSeries, hiddenNote, hideNsfw, nsfwButton, progressBar, seriesLink, siteName } from "./shared.js";
+import { chapterName, chapterSubtitle, findSeries, hiddenNote, hideNsfw, nsfwButton, progressBar, seriesLink, siteName } from "./shared.js";
+import { openChangeSource, shows } from "./queue.js";
 import { discardReleases } from "./releases.js";
 import { currentParameter, refresh, render } from "./main.js";
 
@@ -124,33 +125,82 @@ on("change", {
 // ---------- queue ----------
 
 let queue = null;
+// Only what comes from this site or download client, or everything.
+let queueSite = "";
 const queuePicked = new Set();
 
 // Torrents and Usenet downloads have negative numbers here, so that they never mix with chapters.
 const queueList = () => (queue ? [...queue.releases.map((release) => ({ ...release, release: release.id, id: -release.id })), ...queue.downloading, ...queue.pending] : []);
-const pickedQueue = () => queueList().filter((chapter) => queuePicked.has(chapter.id)).map((chapter) => chapter.id);
+// The list stops after 250 rows, but selecting all means all.
+const wholeQueue = () => (queue ? [...queueList(), ...queue.more_pending] : []);
+const pickedQueue = () => wholeQueue().filter((chapter) => queuePicked.has(chapter.id)).map((chapter) => chapter.id);
+const movable = () => (queue ? [...queue.pending, ...queue.more_pending].filter((chapter) => queuePicked.has(chapter.id)) : []);
+const sourceName = (site) => siteName(`https://${site}`) || site;
+const KINDS = { main: "Main", bulk: "Bulk", backup: "Backup" };
+
+function sourceFilter() {
+  const sites = [...(queue?.sites || [])];
+  if (queueSite && !sites.some(({ site }) => site === queueSite)) sites.push({ site: queueSite, count: 0 });
+  const names = new Set(["qBittorrent", "SABnzbd"]);
+  const items = sites.map(({ site, count }) => [site, `${names.has(site) ? site : sourceName(site)} (${count.toLocaleString("en-US")})`]);
+  return `<label>${icon("filter")}<select aria-label="Source" data-change="queue-site">${options([["", "All sources"], ...items], queueSite)}</select></label>`;
+}
 
 export const queuePage = {
   title: "Queue",
   refreshSeconds: 2,
   async load() {
-    queue = await get(`/api/queue?limit=250&${hideNsfw()}`);
+    const site = queueSite;
+    const answer = await get(`/api/queue?limit=250&${hideNsfw()}&site=${encodeURIComponent(site)}`);
+    if (site === queueSite) queue = answer;
   },
   toolbar: () => `
     ${toolButton("page-refresh", "refresh", "Refresh")}<i></i>
-    ${toolButton("queue-remove-picked", "close", "Remove selected", pickedQueue().length ? "" : "disabled")}
-    <span class="sp"></span>${nsfwButton()}`,
+    <button type="button" data-click="queue-remove-picked" ${pickedQueue().length ? "" : "disabled"}>${icon("close")}<span>Remove<span class="wide"> selected</span></span></button>
+    <button type="button" data-click="queue-source" ${movable().length ? "" : "disabled"}>${icon("swap")}<span class="cap"><span class="wide">Change </span>source</span></button>
+    <span class="sp"></span>${nsfwButton()}${sourceFilter()}${toolButton("queue-options", "cog", "Options")}`,
   body() {
     if (!queue) return '<p class="sub">Loading…</p>';
     const list = queueList();
+    if (!list.length && queueSite) return empty("Nothing from this source", "Choose another source to see the rest of the queue.");
     if (!list.length) return empty("The queue is empty", `New chapters appear here while they download.${hiddenNote()}`);
-    const all = list.every((chapter) => queuePicked.has(chapter.id));
+    const all = wholeQueue().every((chapter) => queuePicked.has(chapter.id));
     const total = queue.releases.length + queue.downloading_count + queue.pending_count;
-    return `${queue.spaced_sites.map(spacedNote).join("")}<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map((item) => (item.release ? releaseRow(item) : queueRow(item))).join("")}</tbody></table></div>
-      ${total > list.length ? `<p class="sub">Showing the first ${list.length} of ${total.toLocaleString("en-US")}.</p>` : ""}`;
+    return `${queue.spaced_sites.filter(({ site }) => !queueSite || site === queueSite).map(spacedNote).join("")}<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th>${headings()}<th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map((item) => (item.release ? releaseRow(item) : queueRow(item))).join("")}</tbody></table></div>
+      ${total > list.length ? `<p class="sub">Showing the first ${list.length} of ${total.toLocaleString("en-US")}. Selecting all includes the rest.</p>` : ""}`;
   },
-  leave: () => queuePicked.clear(),
+  leave: () => {
+    queuePicked.clear();
+    queueSite = "";
+  },
 };
+
+function headings() {
+  const heading = (label, className = "wide") => `<th scope="col" class="${className}">${label}</th>`;
+  return [
+    shows("source") ? heading("Source") : shows("kind") ? heading("Source type") : "",
+    shows("found") ? heading("Found") : "",
+    shows("status") ? heading("Status", "") : "",
+    shows("progress") ? heading("Progress", "wide pages") : "",
+  ].join("");
+}
+
+// The cells between the chapter and the buttons. A phone has no room for all of them, so it
+// shows the source and date under the chapter instead.
+function detailCells({ source, indexer, kind, found, status, progress }) {
+  const [first, second] = shows("source") ? [source, indexer || (shows("kind") ? kind : "")] : [kind, ""];
+  return [
+    shows("source") || shows("kind") ? `<td class="wide n">${esc(first)}${second ? `<span class="under">${esc(second)}</span>` : ""}</td>` : "",
+    shows("found") ? `<td class="wide n key">${esc(found)}</td>` : "",
+    shows("status") ? `<td>${status}</td>` : "",
+    shows("progress") ? `<td class="wide">${progress}</td>` : "",
+  ].join("");
+}
+
+function phoneDetails({ source, kind, found }) {
+  const names = [shows("source") && source, shows("kind") && kind].filter(Boolean).join(", ");
+  return [names, shows("found") && found && `Found ${found}`].filter(Boolean).map((text) => `<span class="under narrow-only">${esc(text)}</span>`).join("");
+}
 
 function spacedNote({ site, bulk, paused, count, next, last }) {
   const name = esc(siteName(`https://${site}`) || site);
@@ -165,10 +215,18 @@ function releaseRow(item) {
   const action = { needs_you: ["release-choose", "Choose chapters"], failed: ["release-retry", "Try again"] }[item.state];
   const button = (className) => (action ? `<button class="${className}" type="button" data-click="${action[0]}" data-id="${item.release}">${action[1]}</button>` : "");
   const note = item.note || "Starting";
+  const shown = {
+    source: item.client,
+    indexer: item.indexer,
+    kind: item.indexer,
+    found: shortDate(item.created_at),
+    status: pill(status, color),
+    progress: action ? `<div class="needs"><span class="n">${esc(note)}</span>${button("btn")}</div>` : `<div class="meter long">${progressBar(item.progress, 1, "purple")}<span class="n">${esc(note)}</span></div>`,
+  };
+  // What needs an answer is said even when progress is hidden.
+  const under = shows("progress") || action ? `<span class="why${shows("progress") ? " phone" : ""}${item.state === "failed" ? "" : " calm"}">${esc(note)}</span>` : "";
   return `<tr data-key="${item.id}"><td>${checkbox("queue-pick", item.id, queuePicked.has(item.id), `Select ${item.series_title} ${item.label}`)}</td>
-    <th scope="row"><a href="${seriesLink(item.series_id)}">${esc(item.series_title)}</a><span class="why phone${item.state === "failed" ? "" : " calm"}">${esc(note)}</span>${button("linkish phone")}</th><td class="key" title="${esc(item.title)}">${esc(item.label)}<span class="under">${esc(item.count)}</span></td><td class="wide n">${esc(item.client)}<span class="under">${esc(item.indexer)}</span></td>
-    <td>${pill(status, color)}</td>
-    <td class="wide">${action ? `<div class="needs"><span class="n">${esc(note)}</span>${button("btn")}</div>` : `<div class="meter long">${progressBar(item.progress, 1, "purple")}<span class="n">${esc(note)}</span></div>`}</td>
+    <th scope="row"><a href="${seriesLink(item.series_id)}">${esc(item.series_title)}</a>${under}${button(shows("progress") ? "linkish phone" : "linkish")}</th><td class="key" title="${esc(item.title)}">${esc(item.label)}<span class="under">${esc(item.count)}</span>${phoneDetails(shown)}</td>${detailCells(shown)}
     <td class="act">${item.state === "importing" ? "" : rowButton("queue-remove", item.id, "close", "Remove from queue")}</td></tr>`;
 }
 
@@ -177,10 +235,16 @@ function queueRow(chapter) {
   const active = chapter.status === "downloading";
   const label = chapter.removing ? "Removing" : active ? "Downloading" : "Queued";
   const progress = active && chapter.pages_total ? `${chapter.pages_done} of ${chapter.pages_total} pages` : active ? "Starting" : chapter.wait || "Waiting";
+  const shown = {
+    source: sourceName(chapter.download_site),
+    kind: KINDS[chapter.source_kind] || "",
+    found: shortDate(chapter.discovered_at),
+    status: pill(label, active ? "purple" : "mute"),
+    progress: `<div class="meter">${progressBar(chapter.pages_done || 0, chapter.pages_total || 1, "purple")}<span class="n">${progress}</span></div>`,
+  };
+  const subtitle = shows("title") ? chapterSubtitle(chapter.series_title, chapter) : "";
   return `<tr data-key="${chapter.id}"><td>${checkbox("queue-pick", chapter.id, queuePicked.has(chapter.id), `Select ${chapter.series_title} ${name}`)}</td>
-    <th scope="row"><a href="${seriesLink(chapter.series_id)}">${esc(chapter.series_title)}</a>${active ? `<span class="why phone calm">${progress}</span>` : ""}</th><td class="key">${esc(name)}</td><td class="wide n">${esc(siteName(`https://${chapter.download_site}`))}</td>
-    <td>${pill(label, active ? "purple" : "mute")}</td>
-    <td class="wide"><div class="meter">${progressBar(chapter.pages_done || 0, chapter.pages_total || 1, "purple")}<span class="n">${progress}</span></div></td>
+    <th scope="row"><a href="${seriesLink(chapter.series_id)}">${esc(chapter.series_title)}</a>${shows("progress") && (active || chapter.wait) ? `<span class="why phone calm">${progress}</span>` : ""}</th><td class="key${subtitle ? " named" : ""}">${esc(name)}${subtitle ? `<span class="under">${esc(subtitle)}</span>` : ""}${phoneDetails(shown)}</td>${detailCells(shown)}
     <td class="act">${chapter.removing ? "" : rowButton("queue-remove", chapter.id, "close", "Remove from queue")}</td></tr>`;
 }
 
@@ -197,10 +261,20 @@ async function removeFromQueue(picked) {
 on("click", {
   "queue-remove": (button) => removeFromQueue([Number(button.dataset.id)]),
   "queue-remove-picked": () => removeFromQueue(pickedQueue()),
+  "queue-source": () => openChangeSource(movable(), () => queuePicked.clear()),
   "page-refresh": () => refresh(),
 });
 
-on("change", { "queue-pick": toggle(queuePicked, () => queueList().map((chapter) => chapter.id)) });
+on("change", {
+  "queue-pick": toggle(queuePicked, () => wholeQueue().map((chapter) => chapter.id)),
+  "queue-site": async (menu) => {
+    queueSite = menu.value;
+    // Nothing out of sight stays selected.
+    queuePicked.clear();
+    render();
+    await refresh();
+  },
+});
 
 // ---------- history ----------
 

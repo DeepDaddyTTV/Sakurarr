@@ -242,6 +242,7 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .bar { height: 6px; border-radius: 9px; background: var(--line); overflow: hidden; }
 .po .bar { margin-top: 8px; }
 .bar span { display: block; height: 100%; border-radius: 9px; transition: width 0.3s; }
+.narrow-only { display: none !important; }
 .under { display: block; color: var(--mute); font-size: 12px; white-space: normal; }
 .needs { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .needs .btn { font-size: 13px; white-space: nowrap; }
@@ -323,6 +324,15 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .f ::placeholder { color: var(--mute); }
 .ckb { display: flex; align-items: center; gap: 10px; font-size: 13px; margin-bottom: 12px; }
 .ckb input { width: 17px; height: 17px; accent-color: var(--pri); flex: none; }
+.ckb.opt { align-items: flex-start; margin: 0; padding: 7px 0; }
+.ckb.opt small { display: block; color: var(--mute); font-size: 12px; }
+.ckb.opt:last-child { margin-bottom: 10px; }
+.t .key.named { min-width: 150px; }
+.mv { padding: 12px 0; border-top: 1px solid var(--line); }
+.mv .ckb { margin: 0; overflow-wrap: anywhere; }
+.mv .bulk-note { margin: 4px 0 0 27px; font-size: 13px; color: var(--mute); }
+.mv > .btn { margin: 10px 0 0 27px; }
+.cap::first-letter { text-transform: uppercase; }
 .f > .ckb { display: flex; margin-bottom: 0; }
 .f .ckb input[type="checkbox"] { width: 17px; min-height: 17px; padding: 0; }
 .tokens { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -498,7 +508,9 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .wide { display: none !important; }
   .phone { display: inline; }
   .linkish.phone { display: inline-block; }
+  .narrow-only { display: block !important; }
   .t .key { white-space: normal; }
+  .t .key.named { min-width: 0; }
   .t:not(.found) tbody th { overflow-wrap: break-word; }
   .why.phone { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
   .t .name { width: auto; }
@@ -668,6 +680,7 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .split .wide { display: none; }
 .split .why.phone { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .split .linkish.phone { display: inline-block; }
+.split .narrow-only { display: block !important; }
 .split .ct .bd { padding: 14px 16px 36px; }
 .split .hero .in { padding: 20px 16px 18px; min-height: 0; }
 .split .hero img { display: none; }

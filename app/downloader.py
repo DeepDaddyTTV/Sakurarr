@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
@@ -58,6 +59,8 @@ class RemovedFromQueue(DownloadCancelled):
     pass
 
 
+# A person looks at what a site has before moving chapters to it, so its list is read once for both.
+LIST_REMEMBERED_SECONDS = 10 * 60
 # More chapters than this waiting for one series is a big download, which its bulk source takes.
 BULK_THRESHOLD = 5
 
@@ -80,7 +83,8 @@ class BulkDownload:
     def takes(self, chapter: dict[str, Any]) -> bool:
         chapter_id = int(chapter["id"])
         return (
-            chapter_id in self.chapter_ids
+            not chapter.get("moved_url")
+            and chapter_id in self.chapter_ids
             and chapter_id not in self.failed_ids
             and (self.addresses is None or canonical_chapter_key(chapter["chapter_key"]) in self.addresses)
         )
@@ -110,6 +114,7 @@ class MangaDownloader:
         self._running_queues: dict[tuple[int, int], object] = {}
         self._asked_again: set[int] = set()
         self._bulk_downloads: dict[int, BulkDownload] = {}
+        self._source_lists: dict[tuple[int, str], tuple[float, dict[str, str]]] = {}
         self._cancelled_series: set[int] = set()
         # Old files last shown to the person, by series: only these may be deleted.
         self._old_files: dict[int, set[Path]] = {}
@@ -602,15 +607,18 @@ class MangaDownloader:
                 }
                 chapter = next((item for item in waiting if not waits[sites[int(item["id"])]]), None)
                 if chapter is not None:
-                    from_bulk = sites[int(chapter["id"])][1]
-                    if bulk and from_bulk and bulk.addresses is None:
+                    chosen_site = sites[int(chapter["id"])][1]
+                    from_bulk = bool(bulk and bulk.takes(chapter))
+                    if from_bulk and bulk.addresses is None:
                         await self._read_bulk_source(series, bulk)
                         if generation != self._library_generation:
                             return
                         continue
                     attempted.add(int(chapter["id"]))
                     note = ""
-                    if bulk and from_bulk:
+                    if chapter["moved_url"]:
+                        chapter = {**chapter, "source_url": chapter["moved_url"]}
+                    elif from_bulk:
                         address = bulk.addresses[canonical_chapter_key(chapter["chapter_key"])]
                         chapter = {**chapter, "source_url": address}
                     elif is_from_former_source(series, chapter):
@@ -622,8 +630,10 @@ class MangaDownloader:
                         if chapter is None:
                             continue
                     if self.site_limits.wait_for(
-                        chapter_site(chapter), bulk=from_bulk
-                    ) or not await self._download_chapter(series, chapter, note, bulk if from_bulk else None):
+                        chapter_site(chapter), bulk=chosen_site
+                    ) or not await self._download_chapter(
+                        series, chapter, note, bulk if from_bulk else None, chosen_site=chosen_site
+                    ):
                         # Its site wants a break or could not deliver it, so this chapter gets another turn.
                         attempted.discard(int(chapter["id"]))
                     continue
@@ -658,7 +668,7 @@ class MangaDownloader:
         bulk = self._bulk_downloads.get(series_id)
         if bulk is None or bulk.source_url != source_url:
             bulk = self._bulk_downloads[series_id] = BulkDownload(source_url)
-        new_ids = {int(item["id"]) for item in waiting} - bulk.chapter_ids
+        new_ids = {int(item["id"]) for item in waiting if not item["moved_url"]} - bulk.chapter_ids
         if len(new_ids) > BULK_THRESHOLD:
             bulk.chapter_ids |= new_ids
             # Its list may be older than these chapters.
@@ -679,7 +689,10 @@ class MangaDownloader:
                 series_id, None, "warning", f"Bulk source {bulk.site} could not be read, so it is not used: {exc}"
             )
             return
-        chapters = [item for item in self.store.pending_chapters(series_id) if int(item["id"]) in bulk.chapter_ids]
+        chapters = [
+            item for item in self.store.pending_chapters(series_id)
+            if int(item["id"]) in bulk.chapter_ids and not item["moved_url"]
+        ]
         found = sum(bulk.takes(item) for item in chapters)
         rest = " The others come from the usual source." if found < len(chapters) else ""
         self.store.add_event(
@@ -697,11 +710,78 @@ class MangaDownloader:
         return addresses
 
     def download_site(self, chapter: dict[str, Any]) -> tuple[str, bool]:
-        """The site a queued chapter comes from, and whether that is its series' bulk source."""
+        """The site a queued chapter comes from, and whether a person chose that site for big downloads."""
+        if chapter.get("moved_url"):
+            site = site_host(chapter["moved_url"])
+            return site, site != chapter_site(chapter)
         bulk = self._bulk_downloads.get(int(chapter["series_id"]))
         if bulk and bulk.takes(chapter):
             return bulk.site, True
         return chapter_site(chapter), False
+
+    def source_kind(self, chapter: dict[str, Any], series: dict[str, Any]) -> str:
+        """What the site a queued chapter comes from is to its series."""
+        site, chosen = self.download_site(chapter)
+        if chosen and not chapter.get("moved_url"):
+            return "bulk"
+        if site == site_host(series.get("source_url")):
+            return "main"
+        return "backup" if site in {site_host(url) for url in series.get("backup_source_urls") or []} else ""
+
+    async def addresses_on(self, series: dict[str, Any], source_url: str) -> dict[str, str]:
+        """The address of each chapter number on a source, remembered for a few minutes."""
+        now = monotonic()
+        self._source_lists = {
+            key: item for key, item in self._source_lists.items() if item[0] > now - LIST_REMEMBERED_SECONDS
+        }
+        key = (int(series["id"]), source_url)
+        if key not in self._source_lists:
+            site = site_host(source_url)
+            if site in self.site_limits.paused():
+                raise ValueError("It is refusing requests at the moment. Try again later.")
+            try:
+                addresses = await self.bulk_addresses(series, source_url)
+            except Exception as exc:  # noqa: BLE001 - sites fail in many ways
+                if is_refusal(exc):
+                    self._report_refusal(key[0], site, self.site_limits.refused(site, requested_wait(exc)))
+                    raise ValueError("It is refusing requests at the moment. Try again later.") from exc
+                raise ValueError("Its chapter list could not be read.") from exc
+            self._source_lists[key] = (now, addresses)
+        return self._source_lists[key][1]
+
+    def not_yet_on(self, source_url: str, chapters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The waiting chapters that would come from another site."""
+        site = site_host(source_url)
+        return [item for item in chapters if item["status"] == "pending" and self.download_site(item)[0] != site]
+
+    async def move_chapters(
+        self, series: dict[str, Any], source_url: str, chapters: list[dict[str, Any]], *, remove_rest: bool = False
+    ) -> tuple[int, int]:
+        """Download waiting chapters from another source, for equal numbers only.
+
+        Returns how many were moved, and how many it lacks that were taken out of the queue.
+        """
+        addresses = await self.addresses_on(series, source_url)
+        moves: dict[int, str] = {}
+        names, rest = [], []
+        for item in self.not_yet_on(source_url, chapters):
+            address = addresses.get(canonical_chapter_key(item["chapter_key"]))
+            if address:
+                moves[int(item["id"])] = address
+                names.append(item["chapter_key"])
+            else:
+                rest.append(item)
+        moved = self.store.move_chapters(moves)
+        removed = sum(self.store.remove_from_queue(int(item["id"])) for item in rest) if remove_rest else 0
+        site = site_host(source_url)
+        if moved:
+            self.store.add_event(int(series["id"]), None, "info", f"Moved to {site}: {name_chapters(names)}.")
+        if removed:
+            lacking = name_chapters(item["chapter_key"] for item in rest)
+            self.store.add_event(
+                int(series["id"]), None, "info", f"Removed from the queue, because {site} does not have them: {lacking}."
+            )
+        return moved, removed
 
     async def _list_current_chapters(self, series: dict[str, Any]) -> list[dict[str, object]]:
         try:
@@ -746,6 +826,7 @@ class MangaDownloader:
         self._library_generation += 1
         self._old_files.clear()
         self._bulk_downloads.clear()
+        self._source_lists.clear()
 
     def _is_current(self, series_id: int, generation: int) -> bool:
         return (
@@ -911,6 +992,8 @@ class MangaDownloader:
         chapter: dict[str, Any],
         error_note: str = "",
         bulk: BulkDownload | None = None,
+        *,
+        chosen_site: bool = False,
     ) -> bool:
         """Download one chapter. Returns False if it stays queued, because its site refused
         or because its bulk source failed and the series' own source is next."""
@@ -925,8 +1008,8 @@ class MangaDownloader:
             "info",
             f"Downloading {chapter['display_title']}.",
         )
-        if self.site_limits.chapter_started(site, bulk=bulk is not None):
-            _, gap = self.site_limits.pace_for(site, bulk=bulk is not None) or (0, 0)
+        if self.site_limits.chapter_started(site, bulk=chosen_site):
+            _, gap = self.site_limits.pace_for(site, bulk=chosen_site) or (0, 0)
             self.store.add_event(
                 series_id,
                 None,

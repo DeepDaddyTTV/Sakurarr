@@ -271,7 +271,7 @@ class Releases:
             count = len(release["chapters"])
             rows.append(
                 {
-                    **{name: release[name] for name in ("id", "series_id", "series_title", "title", "label", "state", "progress", "note", "indexer")},
+                    **{name: release[name] for name in ("id", "series_id", "series_title", "title", "label", "state", "progress", "note", "indexer", "created_at")},
                     "count": "" if not count else "1 chapter" if count == 1 else f"{count} chapters",
                     "client": client.name,
                 }

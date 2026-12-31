@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.18.0
+
+### Added
+
+- **Options**, the cog in the queue, chooses what the queue shows: source, source type, chapter title, status, progress and the date a chapter was found. Each browser keeps its own choice, so a phone and a computer can differ.
+- Phones now show where each queued chapter comes from, and when a waiting one starts.
+- The queue can be filtered by source, with the number of chapters from each site or download client.
+- **Change source** moves the selected chapters to another site, for example when one refuses downloads. It first checks which chapters that site has. Only equal chapter numbers move, and you choose whether the others stay where they are or leave the queue. A series that matches poorly is left out unless you tick it.
+- If the site is not a source of the series yet, Sakurarr looks for the series there and asks you to confirm it. It is then kept as a backup source.
+
+A moved chapter is not spaced out by **Rate-limited downloads**, except on Atsumaru, the same as a bulk source. Chapters found later still come from the main source.
+
+### Changed
+
+- Selecting everything in the queue now includes the chapters past the first 250.
+
 ## 2.17.2
 
 ### Added

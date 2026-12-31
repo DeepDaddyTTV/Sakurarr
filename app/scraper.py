@@ -693,6 +693,9 @@ def list_supported_sources() -> list[dict[str, object]]:
                     "name": site["name"],
                     "domain": site["domain"],
                     "url": site.get("url") or f"https://{site['domain']}/",
+                    # Whether a series can be looked for there by title.
+                    "findable": not site.get("nsfw")
+                    and (group["provider"] == "atsumaru" or str(group["provider"]) in SEARCHABLE_PROVIDERS),
                 }
                 for site in group["sites"]
             ],

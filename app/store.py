@@ -289,6 +289,17 @@ class Store:
                 "TEXT NOT NULL DEFAULT '[]'",
             )
             self._ensure_column("series", "bulk_source_url", "TEXT")
+            # Where a queued chapter comes from after a person moved it to another site.
+            self._ensure_column("chapters", "moved_url", "TEXT")
+            self._conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS forget_moved_url AFTER UPDATE OF status ON chapters
+                WHEN NEW.moved_url IS NOT NULL AND NEW.status NOT IN ('pending', 'downloading')
+                BEGIN
+                    UPDATE chapters SET moved_url = NULL WHERE id = NEW.id;
+                END
+                """
+            )
             self._ensure_column("series", "metadata_provider", "TEXT")
             self._ensure_column("series", "metadata_provider_override", "TEXT")
             self._ensure_column("series", "metadata_id", "TEXT")
@@ -531,6 +542,16 @@ class Store:
             ).fetchone()
         return self._with_revision(self._row_to_dict(row)) if row else None
 
+    def add_backup_source(self, series_id: int, url: str) -> None:
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT backup_source_urls FROM series WHERE id = ?", (series_id,)).fetchone()
+            if row:
+                urls = [*normalize_backup_source_urls(row["backup_source_urls"]), url]
+                self._conn.execute(
+                    "UPDATE series SET backup_source_urls = ? WHERE id = ?",
+                    (serialize_backup_source_urls(urls), series_id),
+                )
+
     def update_series_source(self, series_id: int, source_url: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
@@ -768,13 +789,6 @@ class Store:
                 "SELECT DISTINCT series_id FROM chapters WHERE status = 'pending' ORDER BY series_id"
             ).fetchall()
         return [int(row[0]) for row in rows]
-
-    def chapter_status_counts(self, *, without: Iterable[int] = ()) -> dict[str, int]:
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT status, COUNT(*) FROM chapters WHERE {leave_out('series_id', without)} GROUP BY status"
-            ).fetchall()
-        return {str(row[0]): int(row[1]) for row in rows}
 
     def chapter_file_owners(self, cbz_path: str) -> list[int]:
         """Return chapters recorded at this path, ignoring case for shared Windows folders."""
@@ -1067,7 +1081,8 @@ class Store:
             SELECT
                 c.*,
                 s.title AS series_title,
-                s.source_url AS series_source_url
+                s.source_url AS series_source_url,
+                s.backup_source_urls
             FROM chapters c
             JOIN series s ON s.id = c.series_id
             WHERE c.status IN ({placeholders}) AND {leave_out("c.series_id", without)}
@@ -1213,6 +1228,17 @@ class Store:
                     (series_id,),
                 )
             self._touch_chapters(series_id)
+
+    def move_chapters(self, addresses: dict[int, str]) -> int:
+        """Download waiting chapters from other addresses: chapter id -> address."""
+        with self._lock, self._conn:
+            moved = 0
+            for chapter_id, url in addresses.items():
+                moved += self._conn.execute(
+                    "UPDATE chapters SET moved_url = ? WHERE id = ? AND status = 'pending'", (url, chapter_id)
+                ).rowcount
+                self._touch_chapter(chapter_id)
+            return moved
 
     def remove_from_queue(self, chapter_id: int) -> bool:
         """Take a waiting chapter out of the queue. One that already has a file keeps it."""

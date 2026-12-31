@@ -54,8 +54,8 @@ class SourceCompare:
         return numbers
 
 
-async def find_more(titles: list[str], known_urls: list[str]) -> list[dict[str, str]]:
-    """Look for the same title on the sites that are not among the known sources."""
+async def find_more(titles: list[str], known_urls: list[str], only: str = "") -> list[dict[str, str]]:
+    """Look for the same title on the sites that are not among the known sources, or on only one of them."""
     known = [scraper.url_site(url) for url in known_urls]
     if any(scraper.is_nsfw_source(url) for url in known_urls):
         return []
@@ -64,6 +64,7 @@ async def find_more(titles: list[str], known_urls: list[str]) -> list[dict[str, 
         (group, site)
         for group, site in scraper.searchable_sites()
         if not site.get("nsfw") and not any(scraper.site_matches(host, site) for host in known)
+        and (not only or scraper.site_matches(only, site))
     ]
     few_at_once = asyncio.Semaphore(6)
 
@@ -75,7 +76,7 @@ async def find_more(titles: list[str], known_urls: list[str]) -> list[dict[str, 
                 return []
 
     found: list[dict[str, str]] = []
-    if not any(host == "atsu.moe" for host in known):
+    if only in ("", "atsu.moe") and "atsu.moe" not in known:
         for entry in await ask(scraper.search_atsumaru_catalog(titles[0], limit=8)):
             names = {scraper.normalize_artwork_key(name) for name in (entry["title"], *entry["titles"])}
             if entry.get("url") and names & keys and "novel" not in str(entry.get("format") or "").lower():
