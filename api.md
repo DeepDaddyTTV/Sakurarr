@@ -57,6 +57,8 @@ Add `hide_nsfw=true` to `wanted`, `queue`, `events` or `status` to leave out NSF
 | --- | --- |
 | `GET /api/discover?query=…` | Search the sites for a title |
 | `GET /api/metadata/catalog?provider=…&query=…` | Search AniList, MangaUpdates or Atsumaru for a match. `provider` is `anilist`, `mangaupdates` or `atsumaru` |
+| `POST /api/discover/compare` | Recommend sources, with `{"urls": ["…"]}` |
+| `POST /api/discover/more` | Look for a title on more sites, with `{"titles": ["…"], "urls": ["…"]}` |
 | `GET /api/source-options?url=…` | List the translators of an Atsumaru series |
 | `GET /api/meta` | The version and the supported sites |
 | `GET /api/settings` | Read the settings |

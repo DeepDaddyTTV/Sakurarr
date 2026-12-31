@@ -5,7 +5,7 @@ baseurl: /Sakurarr
 repo: https://github.com/DeepDaddyTTV/Sakurarr
 coffee: https://buymeacoffee.com/DeepDaddyTTV
 coffee_badge: https://img.shields.io/badge/Buy%20me%20a%20coffee-7f2f4f?style=for-the-badge&logo=buymeacoffee&logoColor=white
-app_version: 2.14.0
+app_version: 2.15.0
 markdown: kramdown
 kramdown:
   input: GFM

@@ -57,7 +57,17 @@ If a site changes how it works, checks of its series fail until Sakurarr is upda
 
 **Add new** asks WeebCentral and Mangack first. It asks the other searchable sites only when those two find nothing. The NSFW sites are asked last, when no other site has the title. A few sites cannot be searched, so paste a link for those.
 
-A title found on several sites is shown once. The sites you do not pick are kept as backup sources.
+A title found on several sites is shown once. When you press **Add**, Sakurarr also looks for it on the other sites, except the NSFW ones.
+
+## Recommended sources
+
+Sakurarr compares the chapter lists of the sites that have a series, and recommends which to use:
+
+- **Main:** the site with the newest chapters, as long as its list has few gaps.
+- **Backup:** up to two sites that number the series the same way and have the most of its chapters.
+- **Bulk downloads:** the best backup, when the main source refuses big downloads, as Atsumaru does.
+
+A site that numbers the series differently, or that could not be read, is not recommended. You can still choose it. When you paste a link, that site stays the main source and the recommendation is only shown. The first three search results on several sites show their recommendation right away. The others are compared when you press **Add**.
 
 ## Backup sources
 
