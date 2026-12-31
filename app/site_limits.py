@@ -15,8 +15,8 @@ LONGEST_REQUESTED_PAUSE = 7 * 24 * 60 * 60
 
 DAY = 24 * 60 * 60
 # Sites known to refuse a long backlog: chapters a day at full speed, then seconds between chapters.
-# Atsumaru publishes no limit. People report refusals after about 20 chapters.
-BACKLOG_PACE = {"atsu.moe": (15, 5 * 60)}
+# Atsumaru gives no limit for apps, only that its premium accounts get 500 chapters a day.
+BACKLOG_PACE = {"atsu.moe": (15, 15 * 60)}
 
 
 class SiteLimits:

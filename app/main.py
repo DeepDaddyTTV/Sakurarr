@@ -41,7 +41,7 @@ WORK_DIR = Path(os.getenv("WORK_DIR", str(DATA_DIR / "work")))
 REQUEST_DELAY = max(0.2, float(read_option("REQUEST_DELAY") or "0.8"))
 # How a long Atsumaru queue is spread out: chapters a day at full speed, then minutes between chapters.
 ATSUMARU_FULL_SPEED = max(1, int(read_option("ATSUMARU_FULL_SPEED") or "15"))
-ATSUMARU_GAP_MINUTES = max(0.0, float(read_option("ATSUMARU_GAP_MINUTES") or "5"))
+ATSUMARU_GAP_MINUTES = max(0.0, float(read_option("ATSUMARU_GAP_MINUTES") or "15"))
 APP_VERSION = (os.getenv("APP_VERSION", "0.2.0").strip() or "0.2.0")
 # Optional built-in login. Leave both unset when a proxy already protects the app.
 AUTH_USERNAME = os.getenv("AUTH_USERNAME", "").strip()

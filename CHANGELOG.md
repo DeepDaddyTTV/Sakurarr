@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.3
+
+### Changed
+
+- Long Atsumaru queues now download about 100 chapters a day. After 15 chapters in 24 hours, the next ones start at least 15 minutes apart instead of 5. `SAKURARR_ATSUMARU_GAP_MINUTES` still changes this.
+
 ## 2.13.2
 
 ### Changed
