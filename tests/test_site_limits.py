@@ -141,7 +141,7 @@ def test_chapter_removed_while_refused_leaves_the_queue(library, monkeypatch, cl
 
 
 def test_long_atsumaru_queue_slows_down(library, monkeypatch, clock) -> None:  # noqa: F811
-    monkeypatch.setattr(site_limits, "BACKLOG_PACE", {"atsu.moe": (3, 240)})
+    main.downloader.site_limits = site_limits.SiteLimits({"atsu.moe": (3, 240)})
     asked = serve(monkeypatch, clock, [])
     asyncio.run(main.downloader.download_pending(add_queue("A", 5)))
     times = [when - asked[0][1] for _, when in asked]

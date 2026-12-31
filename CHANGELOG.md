@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.2
+
+### Changed
+
+- Long Atsumaru queues are spread out more, because others report that the site refuses requests after about 20 chapters. After 15 chapters in 24 hours, the next ones start at least 5 minutes apart. `SAKURARR_ATSUMARU_FULL_SPEED` (chapters) and `SAKURARR_ATSUMARU_GAP_MINUTES` change this.
+
 ## 2.13.1
 
 ### Fixed

@@ -26,6 +26,7 @@ from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
+from .site_limits import SiteLimits
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
 
@@ -38,6 +39,9 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 LIBRARY_DIR = Path(os.getenv("LIBRARY_DIR", str(DATA_DIR / "library")))
 WORK_DIR = Path(os.getenv("WORK_DIR", str(DATA_DIR / "work")))
 REQUEST_DELAY = max(0.2, float(read_option("REQUEST_DELAY") or "0.8"))
+# How a long Atsumaru queue is spread out: chapters a day at full speed, then minutes between chapters.
+ATSUMARU_FULL_SPEED = max(1, int(read_option("ATSUMARU_FULL_SPEED") or "15"))
+ATSUMARU_GAP_MINUTES = max(0.0, float(read_option("ATSUMARU_GAP_MINUTES") or "5"))
 APP_VERSION = (os.getenv("APP_VERSION", "0.2.0").strip() or "0.2.0")
 # Optional built-in login. Leave both unset when a proxy already protects the app.
 AUTH_USERNAME = os.getenv("AUTH_USERNAME", "").strip()
@@ -143,6 +147,7 @@ downloader = MangaDownloader(
     work_dir=WORK_DIR,
     request_delay=REQUEST_DELAY,
 )
+downloader.site_limits = SiteLimits({"atsu.moe": (ATSUMARU_FULL_SPEED, ATSUMARU_GAP_MINUTES * 60)})
 library_import = LibraryImport(
     store,
     downloader,

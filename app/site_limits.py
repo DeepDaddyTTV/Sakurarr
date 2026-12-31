@@ -15,13 +15,15 @@ LONGEST_REQUESTED_PAUSE = 7 * 24 * 60 * 60
 
 DAY = 24 * 60 * 60
 # Sites known to refuse a long backlog: chapters a day at full speed, then seconds between chapters.
-BACKLOG_PACE = {"atsu.moe": (50, 4 * 60)}
+# Atsumaru publishes no limit. People report refusals after about 20 chapters.
+BACKLOG_PACE = {"atsu.moe": (15, 5 * 60)}
 
 
 class SiteLimits:
     """Remembers which sites asked for a break and when they may be tried again."""
 
-    def __init__(self) -> None:
+    def __init__(self, pace: dict[str, tuple[int, float]] | None = None) -> None:
+        self._pace = BACKLOG_PACE if pace is None else pace
         self._paused_until: dict[str, float] = {}
         self._refusals: dict[str, int] = {}
         self._started: dict[str, deque[float]] = {}
@@ -44,16 +46,16 @@ class SiteLimits:
 
     def chapter_started(self, site: str) -> bool:
         """Count a chapter. Returns whether the site's slower pace starts with this one."""
-        if site not in BACKLOG_PACE:
+        if site not in self._pace:
             return False
         self._started.setdefault(site, deque()).append(monotonic())
-        return self._recent(site) == BACKLOG_PACE[site][0]
+        return self._recent(site) == self._pace[site][0]
 
     def wait_for(self, site: str) -> float:
         """Seconds until the next chapter may be requested from a site."""
         ready_at = self._paused_until.get(site, 0.0)
-        if site in BACKLOG_PACE:
-            full_speed, gap = BACKLOG_PACE[site]
+        if site in self._pace:
+            full_speed, gap = self._pace[site]
             if self._recent(site) >= full_speed:
                 ready_at = max(ready_at, self._started[site][-1] + gap)
         return max(0.0, ready_at - monotonic())
