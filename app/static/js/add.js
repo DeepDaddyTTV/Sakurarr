@@ -2,7 +2,7 @@
 
 import { imageUrl } from "./art.js";
 import { busy, empty, esc, field, get, icon, notify, on, openDialog, options, pill, post, remember, remembered, state } from "./core.js";
-import { MONITOR_CHOICES, chosenMatch, folderName, formFolder, joinFolder, matchField, namingField, rootField, showTranslators } from "./editor.js";
+import { MONITOR_CHOICES, bulkOptions, chosenMatch, folderName, formFolder, joinFolder, matchField, namingField, rootField, showTranslators } from "./editor.js";
 import { publicationLabel, seriesLink } from "./shared.js";
 import { currentParameter, refresh, render } from "./main.js";
 
@@ -87,6 +87,16 @@ function defaultRoot(type) {
   return matching || (roots.includes(last) ? last : roots[0] || "");
 }
 
+const backupsOf = (item, source) => item.sources.map((other) => other.url).filter((url) => url !== source).slice(0, 8);
+
+on("change", {
+  "add-source": (element) => {
+    const menu = element.form.elements.bulk_source_url;
+    if (menu) menu.innerHTML = bulkOptions(element.value, backupsOf(adding, element.value), menu.value);
+    return showTranslators(element.form);
+  },
+});
+
 function openAdd(item) {
   adding = item;
   const cover = imageUrl(item.cover_image_url);
@@ -101,7 +111,8 @@ function openAdd(item) {
         <div>
           ${rootField(root, `Saves to ${esc(joinFolder(root, folderName(item.title)))}`)}
           ${field("Monitor", `<select name="monitor">${options(MONITOR_CHOICES, remembered("add-monitor", "all"))}</select>`, "Which chapters to download, now and later.")}
-          ${field("Source", `<select name="source_url" data-change="editor-source">${options(item.sources.map((source) => [source.url, source.title === item.title ? source.site_name : `${source.site_name}: ${source.title}`]), item.sources[0].url)}</select>`, several ? "The others are kept as backups." : "")}
+          ${field("Source", `<select name="source_url" data-change="add-source">${options(item.sources.map((source) => [source.url, source.title === item.title ? source.site_name : `${source.site_name}: ${source.title}`]), item.sources[0].url)}</select>`, several ? "Decides the chapter list, and is used for new chapters. The others are kept as backups." : "")}
+          ${several ? field("Bulk downloads from", `<select name="bulk_source_url">${bulkOptions(item.sources[0].url, backupsOf(item, item.sources[0].url), "")}</select>`, "Used when more than 5 chapters are waiting, such as the first download.") : ""}
           <div data-translator></div>
           <details><summary>More options</summary>
             ${field("Library title", `<input name="title" required maxlength="120" value="${esc(item.title.slice(0, 120))}" data-input="editor-title" />`)}
@@ -125,7 +136,8 @@ on("submit", {
         ...chosenMatch(),
         title: values.title.value.trim(),
         source_url: source,
-        backup_source_urls: adding.sources.map((item) => item.url).filter((url) => url !== source).slice(0, 8),
+        backup_source_urls: backupsOf(adding, source),
+        bulk_source_url: values.bulk_source_url?.value || "",
         folder: formFolder(form),
         monitor: values.monitor.value,
         metadata_provider_override: values.metadata_provider_override.value || null,

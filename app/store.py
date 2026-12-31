@@ -260,6 +260,7 @@ class Store:
                 "backup_source_urls",
                 "TEXT NOT NULL DEFAULT '[]'",
             )
+            self._ensure_column("series", "bulk_source_url", "TEXT")
             self._ensure_column("series", "metadata_provider", "TEXT")
             self._ensure_column("series", "metadata_provider_override", "TEXT")
             self._ensure_column("series", "metadata_id", "TEXT")
@@ -379,9 +380,9 @@ class Store:
                     poster_image_url, backup_source_urls, metadata_provider,
                     metadata_provider_override, metadata_id, metadata_title,
                     metadata_url, metadata_chapter_count, preferred_translator, local_only,
-                    reading_list_data, nsfw_choice
+                    reading_list_data, nsfw_choice, bulk_source_url
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload["title"],
@@ -404,6 +405,7 @@ class Store:
                     1 if payload.get("local_only", False) else 0,
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
                     payload.get("nsfw_choice") or "auto",
+                    payload.get("bulk_source_url") or None,
                 ),
             )
             series_id = int(cur.lastrowid)
@@ -435,7 +437,8 @@ class Store:
                     preferred_translator = ?,
                     local_only = ?,
                     reading_list_data = ?,
-                    nsfw_choice = ?
+                    nsfw_choice = ?,
+                    bulk_source_url = ?
                 WHERE id = ?
                 """,
                 (
@@ -459,6 +462,7 @@ class Store:
                     1 if payload.get("local_only", False) else 0,
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
                     payload.get("nsfw_choice") or "auto",
+                    payload.get("bulk_source_url") or None,
                     series_id,
                 ),
             )
@@ -1424,9 +1428,10 @@ class Store:
                         backup_source_urls, metadata_provider, metadata_provider_override,
                         metadata_id, metadata_title, metadata_url, metadata_chapter_count,
                         preferred_translator, local_only, reading_list_data,
-                        publication_status, comic_type, nsfw, nsfw_choice
+                        publication_status, comic_type, nsfw, nsfw_choice,
+                        bulk_source_url
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1457,6 +1462,7 @@ class Store:
                             row.get("comic_type"),
                             1 if row["nsfw"] else 0,
                             row["nsfw_choice"],
+                            row["bulk_source_url"],
                         )
                         for row in snapshot["series"]
                     ],
@@ -1675,6 +1681,7 @@ class Store:
                     "backup_source_urls": normalize_backup_source_urls(
                         row.get("backup_source_urls", [])
                     ),
+                    "bulk_source_url": self._optional_text(row.get("bulk_source_url")),
                     "metadata_provider": self._optional_compact_text(row.get("metadata_provider")),
                     "metadata_provider_override": self._optional_compact_text(
                         row.get("metadata_provider_override")

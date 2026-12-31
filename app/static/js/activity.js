@@ -144,19 +144,25 @@ export const queuePage = {
     if (!list.length) return empty("The queue is empty", `New chapters appear here while they download.${hiddenNote()}`);
     const all = list.every((chapter) => queuePicked.has(chapter.id));
     const total = queue.downloading_count + queue.pending_count;
-    return `<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map(queueRow).join("")}</tbody></table></div>
+    return `${queue.spaced_sites.map(spacedNote).join("")}<div class="tw"><table class="t"><thead><tr><th>${checkbox("queue-pick", "all", all, "Select all")}</th><th scope="col" class="name">Series</th><th scope="col">Chapter</th><th scope="col" class="wide">Source</th><th scope="col">Status</th><th scope="col" class="wide pages">Progress</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${list.map(queueRow).join("")}</tbody></table></div>
       ${total > list.length ? `<p class="sub">Showing the first ${list.length} of ${total.toLocaleString("en-US")}.</p>` : ""}`;
   },
   leave: () => queuePicked.clear(),
 };
 
+function spacedNote({ site, bulk, paused, count, next, last }) {
+  const name = esc(siteName(`https://${site}`) || site);
+  const waiting = count === 1 ? `1 chapter is waiting. It starts in ${next}.` : `${count.toLocaleString("en-US")} chapters are waiting. The next one starts in ${next}${next === last ? "" : `, and the last in about ${last}`}.`;
+  return `<div class="alert note" data-key="site-${esc(site)}-${bulk}">${icon("history", { size: 20 })}<div><strong>${name} downloads are ${paused ? "paused" : "spaced out"}</strong><p>${paused ? "The site refused too many requests. " : ""}${waiting}</p></div><a class="btn" href="#/settings">Change</a></div>`;
+}
+
 function queueRow(chapter) {
   const name = chapterName(chapter);
   const active = chapter.status === "downloading";
   const label = chapter.removing ? "Removing" : active ? "Downloading" : "Queued";
-  const progress = active && chapter.pages_total ? `${chapter.pages_done} of ${chapter.pages_total} pages` : active ? "Starting" : "Waiting";
+  const progress = active && chapter.pages_total ? `${chapter.pages_done} of ${chapter.pages_total} pages` : active ? "Starting" : chapter.wait || "Waiting";
   return `<tr data-key="${chapter.id}"><td>${checkbox("queue-pick", chapter.id, queuePicked.has(chapter.id), `Select ${chapter.series_title} ${name}`)}</td>
-    <th scope="row"><a href="${seriesLink(chapter.series_id)}">${esc(chapter.series_title)}</a>${active ? `<span class="why phone calm">${progress}</span>` : ""}</th><td class="key">${esc(name)}</td><td class="wide n">${esc(siteName(chapter.source_url))}</td>
+    <th scope="row"><a href="${seriesLink(chapter.series_id)}">${esc(chapter.series_title)}</a>${active ? `<span class="why phone calm">${progress}</span>` : ""}</th><td class="key">${esc(name)}</td><td class="wide n">${esc(siteName(`https://${chapter.download_site}`))}</td>
     <td>${pill(label, active ? "purple" : "mute")}</td>
     <td class="wide"><div class="meter">${progressBar(chapter.pages_done || 0, chapter.pages_total || 1, "purple")}<span class="n">${progress}</span></div></td>
     <td class="act">${chapter.removing ? "" : rowButton("queue-remove", chapter.id, "close", "Remove from queue")}</td></tr>`;

@@ -11,6 +11,18 @@ const section = (title, text, body) => `<section class="cd pad"><h2 class="h">${
 const FOLDER_CHOICES = ["folder_check", "new_folder_action", "missing_file_action", "new_file_action"];
 const folderChoice = (label, name, choices, hint) => field(label, `<select name="${name}">${options(choices, state.settings[name])}</select>`, hint);
 
+const GAP_CHOICES = [["5", "5 minutes"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"]];
+const paceHint = (isOn, gap) =>
+  isOn
+    ? `Starts after 15 chapters from one site in 24 hours. 100 more chapters take about ${Math.round((gap * 100) / 60)} hours. A bulk source you chose for a series runs at full speed, except Atsumaru.`
+    : "Atsumaru is always spaced out, because it refuses large requests.";
+
+function updatePace(form) {
+  const gap = form.elements.download_gap_minutes;
+  gap.disabled = !form.elements.rate_limited_downloads.checked;
+  form.querySelector("[data-pace-hint]").textContent = paceHint(!gap.disabled, gap.value);
+}
+
 function drawHiddenFolders(paths) {
   const area = document.getElementById("hiddenFolders");
   if (!area) return;
@@ -45,6 +57,9 @@ export const settingsPage = {
         ${field("Default metadata", `<select name="default_metadata_provider">${options((state.meta.metadata_providers || []).map((item) => [item.id, item.name]), saved.default_metadata_provider)}</select>`, "Names, covers and Ongoing or Ended.")}
         ${field("Daily check (Eastern time)", `<input name="global_scan_time" type="time" required value="${esc(saved.global_scan_time)}" />`)}</div>
         <button class="btn" type="button" data-click="show-sites">View supported sites</button>`)}
+      ${section("Downloads", "", `<label class="ckb"><input type="checkbox" name="rate_limited_downloads" data-change="toggle-pace" ${saved.rate_limited_downloads === "yes" ? "checked" : ""} />Rate-limited downloads</label>
+        <p class="sub">Some sites block you for a while when you download too many chapters at once. With this on, Sakurarr spaces out large requests to help prevent that. They take longer, but a few new chapters at a time still download right away.</p>
+        <div class="two">${field("Time between chapters", `<select name="download_gap_minutes" data-change="pace-hint" ${saved.rate_limited_downloads === "yes" ? "" : "disabled"}>${options(GAP_CHOICES, saved.download_gap_minutes)}</select>`, `<span data-pace-hint>${paceHint(saved.rate_limited_downloads === "yes", saved.download_gap_minutes)}</span>`)}</div>`)}
       ${section("Connect", "Adds a “Read in” button to every series.", `<div class="two">
         ${field("Kavita address", `<input name="kavita_url" type="url" maxlength="600" value="${esc(saved.kavita_url)}" placeholder="https://" />`)}
         ${field("Komga address", `<input name="komga_url" type="url" maxlength="600" value="${esc(saved.komga_url)}" placeholder="https://" />`)}</div>
@@ -65,6 +80,8 @@ export function applyTheme() {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
 on("change", {
+  "toggle-pace": (element) => updatePace(element.form),
+  "pace-hint": (element) => updatePace(element.form),
   "set-theme": (element) => {
     remember("theme-v1", element.value);
     applyTheme();
@@ -85,6 +102,8 @@ on("submit", {
         komga_url: values.komga_url.value.trim(),
         ...Object.fromEntries(FOLDER_CHOICES.map((name) => [name, values[name].value])),
         show_found_count: values.show_found_count.checked ? "yes" : "no",
+        rate_limited_downloads: values.rate_limited_downloads.checked ? "yes" : "no",
+        download_gap_minutes: values.download_gap_minutes.value,
       }),
     );
     notify("Settings saved.", "success");

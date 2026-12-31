@@ -26,7 +26,7 @@ from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
-from .site_limits import SiteLimits
+from .site_limits import SiteLimits, plain_duration
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
 
@@ -54,13 +54,15 @@ PUBLICATION_INFO_DAYS = 7
 DEFAULT_METADATA_PROVIDER = "anilist"
 DEFAULT_SCAN_TIME = "20:00"
 SCAN_TIME_ZONE = ZoneInfo("America/New_York")
-# What the folder checks do, with the first choice as the default.
-FOLDER_SETTINGS = {
+# Settings with fixed choices, the first one being the default.
+CHOICE_SETTINGS = {
     "folder_check": ("6h", "hourly", "daily", "manual"),
     "new_folder_action": ("list", "import"),
     "missing_file_action": ("missing", "unmonitor"),
     "new_file_action": ("link", "list"),
     "show_found_count": ("yes", "no"),
+    "rate_limited_downloads": ("no", "yes"),
+    "download_gap_minutes": ("5", "15", "30", "60"),
 }
 METADATA_PROVIDERS = [
     {"id": "anilist", "name": "AniList"},
@@ -148,6 +150,13 @@ downloader = MangaDownloader(
     request_delay=REQUEST_DELAY,
 )
 downloader.site_limits = SiteLimits({"atsu.moe": (ATSUMARU_FULL_SPEED, ATSUMARU_GAP_MINUTES * 60)})
+
+
+def apply_download_pace() -> None:
+    is_on = choice_setting("rate_limited_downloads") == "yes"
+    downloader.site_limits.gap_everywhere = int(choice_setting("download_gap_minutes")) * 60 if is_on else None
+
+
 library_import = LibraryImport(
     store,
     downloader,
@@ -259,6 +268,8 @@ class SeriesCreate(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     source_url: str = Field(default="", max_length=500)
     backup_source_urls: list[str] = Field(default_factory=list, max_length=8)
+    # One of the backup sources, used when many chapters are waiting.
+    bulk_source_url: str = Field(default="", max_length=500)
     folder: str = Field(default="", max_length=240)
     check_interval_hours: float = Field(default=0.5, ge=0.5, le=168)
     naming_format: str | None = Field(default=None, max_length=180)
@@ -365,6 +376,8 @@ class SettingsUpdate(BaseModel):
     missing_file_action: Literal["missing", "unmonitor"] | None = None
     new_file_action: Literal["link", "list"] | None = None
     show_found_count: Literal["yes", "no"] | None = None
+    rate_limited_downloads: Literal["no", "yes"] | None = None
+    download_gap_minutes: Literal["5", "15", "30", "60"] | None = None
 
     @field_validator("default_metadata_provider")
     @classmethod
@@ -538,6 +551,7 @@ async def startup() -> None:
             "info",
             f"Recovered {chapter_count} interrupted download(s) after restart.",
         )
+    apply_download_pace()
     resume_queue()
     run_in_background(record_missing_file_sizes())
     run_in_background(refresh_publication_info())
@@ -579,14 +593,14 @@ async def get_settings() -> dict[str, Any]:
         "global_scan_time": store.get_setting("global_scan_time") or DEFAULT_SCAN_TIME,
         "scan_time_zone": "America/New_York",
         "library_roots": [str(path) for path in LIBRARY_ROOTS],
-        **{name: folder_setting(name) for name in FOLDER_SETTINGS},
+        **{name: choice_setting(name) for name in CHOICE_SETTINGS},
         "hidden_folders": [item["path"] for item in store.list_found_folders() if item["hidden"]],
     }
 
 
-def folder_setting(name: str) -> str:
+def choice_setting(name: str) -> str:
     saved = store.get_setting(name)
-    return saved if saved in FOLDER_SETTINGS[name] else FOLDER_SETTINGS[name][0]
+    return saved if saved in CHOICE_SETTINGS[name] else CHOICE_SETTINGS[name][0]
 
 
 @app.get("/api/meta")
@@ -694,9 +708,10 @@ async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
     store.set_setting("komga_url", str(payload.komga_url or "").strip())
     store.set_setting("default_metadata_provider", payload.default_metadata_provider)
     store.set_setting("global_scan_time", payload.global_scan_time)
-    for name in FOLDER_SETTINGS:
+    for name in CHOICE_SETTINGS:
         if getattr(payload, name) is not None:
             store.set_setting(name, getattr(payload, name))
+    apply_download_pace()
     return await get_settings()
 
 
@@ -728,6 +743,7 @@ async def import_library(payload: dict[str, Any]) -> dict[str, Any]:
             detail="The current library could not be backed up first, so nothing was imported.",
         ) from exc
     store.recover_interrupted_downloads()
+    apply_download_pace()
     resume_queue()
     run_in_background(record_missing_file_sizes())
     return {
@@ -1201,6 +1217,7 @@ async def create_series(payload: SeriesAdd) -> dict[str, Any]:
         data["source_url"],
         data.get("backup_source_urls", []),
     )
+    data["bulk_source_url"] = backup_named(data["bulk_source_url"], data["backup_source_urls"])
     data["folder"] = data["folder"] or data["title"]
     check_series_settings(data)
     data["check_interval_minutes"] = int(round(float(data.pop("check_interval_hours")) * 60))
@@ -1249,6 +1266,9 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
         data["poster_image_url"] = existing.get("poster_image_url")
     if "nsfw_choice" not in payload.model_fields_set:
         data["nsfw_choice"] = existing["nsfw_choice"]
+    if "bulk_source_url" not in payload.model_fields_set:
+        data["bulk_source_url"] = existing["bulk_source_url"]
+    data["bulk_source_url"] = backup_named(data["bulk_source_url"], data["backup_source_urls"])
     check_series_settings(data, existing)
     if monitor:
         store.apply_monitor_choice(series_id, monitor)
@@ -1265,6 +1285,25 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
             downloader.check_series(series_id, queue_found=None if data["enabled"] else False)
         )
     return {"series": store.get_series(series_id) or series}
+
+
+@app.get("/api/series/{series_id}/bulk-check")
+async def check_bulk_source(series_id: int, url: str) -> dict[str, int]:
+    """Count the missing chapters that another source has under the same number."""
+    series = store.get_series(series_id)
+    if not series:
+        raise HTTPException(status_code=404, detail="Series not found.")
+    if not scraper.host_is_supported(url):
+        raise HTTPException(status_code=400, detail="This site is not supported.")
+    try:
+        numbers = await downloader.bulk_addresses(series, url)
+    except Exception as exc:  # noqa: BLE001 - sites fail in many ways
+        raise HTTPException(status_code=502, detail="Its chapter list could not be read.") from exc
+    listed = store.list_chapters(series_id)
+    missing = [item for item in listed if item["monitored"] and item["status"] != "downloaded"]
+    compared = missing or listed
+    found = sum(canonical_chapter_key(item["chapter_key"]) in numbers for item in compared)
+    return {"missing": len(missing), "compared": len(compared), "found": found}
 
 
 @app.delete("/api/series/{series_id}")
@@ -1600,7 +1639,7 @@ async def remove_from_queue(payload: QueueRemoval) -> dict[str, Any]:
 async def get_status(hide_nsfw: bool = False) -> dict[str, Any]:
     """The small numbers in the menu, cheap enough to ask for every few seconds."""
     problems = await find_problems()
-    show_found = folder_setting("show_found_count") == "yes"
+    show_found = choice_setting("show_found_count") == "yes"
     return {
         **store.library_counts(library_import.reading, without=hidden_series(hide_nsfw)),
         "found": store.count_found_folders() if show_found else 0,
@@ -1673,13 +1712,42 @@ async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]
         decorate_chapter(chapter)
         for chapter in store.list_queue_items(("pending",), limit=bounded, without=without)
     ]
+    waits, spaced_sites = plan_queue(store.list_queue_items(("pending",), without=without))
+    for chapter in (*downloading, *pending):
+        chapter["download_site"] = downloader.download_site(chapter)[0]
+        chapter["wait"] = waits.get(int(chapter["id"]), "")
     counts = store.chapter_status_counts(without=without)
     return {
+        "spaced_sites": spaced_sites,
         "downloading": downloading,
         "pending": pending,
         "downloading_count": counts.get("downloading", 0),
         "pending_count": counts.get("pending", 0),
     }
+
+
+def plan_queue(chapters: list[dict[str, Any]]) -> tuple[dict[int, str], list[dict[str, Any]]]:
+    """How long queued chapters wait because of their site, and a summary of each such site."""
+    by_site: dict[tuple[str, bool], list[int]] = {}
+    for chapter in chapters:
+        by_site.setdefault(downloader.download_site(chapter), []).append(int(chapter["id"]))
+    paused = downloader.site_limits.paused()
+    waits: dict[int, str] = {}
+    sites = []
+    for (site, from_bulk), ids in by_site.items():
+        times = downloader.site_limits.start_times(site, len(ids), bulk=from_bulk)
+        waits.update((chapter_id, f"In {plain_duration(seconds)}") for chapter_id, seconds in zip(ids, times) if seconds)
+        later = [seconds for seconds in times if seconds]
+        if later:
+            sites.append({
+                "site": site,
+                "bulk": from_bulk,
+                "paused": site in paused,
+                "count": len(ids),
+                "next": plain_duration(later[0]),
+                "last": plain_duration(later[-1]),
+            })
+    return waits, sites
 
 
 @app.get("/api/discover")
@@ -1862,6 +1930,12 @@ def display_version(value: str) -> str:
     if re.fullmatch(r"[0-9a-f]{40}", cleaned):
         return cleaned[:7]
     return cleaned
+
+
+def backup_named(url: str | None, backup_urls: list[str]) -> str | None:
+    """The backup source with this address, or None if it is not one of them."""
+    wanted = str(url or "").strip().rstrip("/").lower()
+    return next((item for item in backup_urls if item.rstrip("/").lower() == wanted), None)
 
 
 def without_primary_source(primary_url: str, backup_urls: list[str]) -> list[str]:

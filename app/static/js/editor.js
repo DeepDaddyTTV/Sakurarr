@@ -1,7 +1,7 @@
 // The Edit dialog, and the form parts it shares with Add new.
 
 import { imageUrl, posterChoices } from "./art.js";
-import { busy, confirmAction, esc, field, get, notify, on, openDialog, options, plural, post, send, state, webLink } from "./core.js";
+import { busy, confirmAction, esc, field, get, icon, notify, on, openDialog, options, plural, post, send, state, webLink } from "./core.js";
 import { siteName } from "./shared.js";
 import { refresh } from "./main.js";
 
@@ -150,6 +150,51 @@ export async function showTranslators(form, selected = "auto") {
   }
 }
 
+// ---------- bulk source ----------
+
+export const bulkOptions = (source, backups, selected) =>
+  options([["", `Same as source${siteName(source) ? ` (${siteName(source)})` : ""}`], ...backups.map((url) => [url, siteName(url) || url])], selected);
+
+const linesOf = (text) => text.split(/[\n,;]+/).map((url) => url.trim()).filter(Boolean);
+
+let bulkCheck = 0;
+
+// Says how many of the missing chapters the bulk source has under the same number.
+async function compareBulkSource(form) {
+  const area = form.querySelector("[data-bulk]");
+  const url = form.elements.bulk_source_url.value;
+  const number = ++bulkCheck;
+  const say = (iconName, className, text) => {
+    if (number === bulkCheck) area.innerHTML = `<small class="bulk-note ${className}" role="status">${iconName ? icon(iconName, { size: 16 }) : ""}<span>${esc(text)}</span></small>`;
+  };
+  if (!url) return void (area.innerHTML = "");
+  const name = siteName(url);
+  say("", "", `Reading the chapter list of ${name}…`);
+  try {
+    const { missing, compared, found } = await get(`/api/series/${editing.id}/bulk-check?url=${encodeURIComponent(url)}`);
+    const kind = missing ? "missing" : "listed";
+    const rest = compared - found;
+    const others = rest && missing ? ` The other ${rest === 1 ? "one comes" : `${rest} come`} from ${siteName(form.elements.source_url.value) || "the source above"}.` : "";
+    if (!compared) say("", "", "There are no chapters to compare yet.");
+    else if (found < compared / 2) say("warn", "warn", `${found ? `Only ${found}` : "None"} of the ${plural(compared, `${kind} chapter`)} match. ${name} may number this series differently.${found ? others : ""}`);
+    else say("check", "good", `${name} has ${found} of the ${plural(compared, `${kind} chapter`)}.${others}`);
+  } catch (error) {
+    say("warn", "warn", `${name}: ${error.message}`);
+  }
+}
+
+function updateBulkOptions(form) {
+  const menu = form.elements.bulk_source_url;
+  const before = menu.value;
+  menu.innerHTML = bulkOptions(form.elements.source_url.value.trim(), linesOf(form.elements.backup_source_urls.value), before);
+  if (menu.value !== before) void compareBulkSource(form);
+}
+
+on("change", {
+  "editor-bulk": (element) => compareBulkSource(element.form),
+  "editor-backups": (element) => updateBulkOptions(element.form),
+});
+
 // ---------- naming ----------
 
 export function namingField(name, value, placeholder, hint = "") {
@@ -191,7 +236,10 @@ on("input", {
 
 on("change", {
   "editor-folder": (element) => updateFolderHint(element.form),
-  "editor-source": (element) => showTranslators(element.form),
+  "editor-source": (element) => {
+    if (element.form.elements.backup_source_urls) updateBulkOptions(element.form);
+    return showTranslators(element.form);
+  },
 });
 
 on("input", { "editor-title": (element) => updateFolderHint(element.form) });
@@ -224,8 +272,9 @@ export function openEditor(series) {
       <div class="two">
         ${field("Monitor", `<select name="monitor" data-was="${monitor}" ${series.local_only ? "disabled" : ""}>${options(MONITOR_CHOICES, monitor)}</select>`, series.local_only ? "Add a source first." : "Changing this updates the chapters already listed.")}
         ${root || !name ? rootField(root, `Saves to ${esc(series.folder)}`) : field("Folder", `<input value="${esc(name)}" readonly />`)}
-        ${field("Source", `<input name="source_url" type="url" value="${esc(series.source_url)}" placeholder="https://" data-change="editor-source" />`)}
-        ${field("Backup sources", `<textarea name="backup_source_urls" rows="2" placeholder="One link per line">${esc(series.backup_source_urls.join("\n"))}</textarea>`, "Fill in missing chapters, or take over if the main source fails.")}
+        ${field("Source", `<input name="source_url" type="url" value="${esc(series.source_url)}" placeholder="https://" data-change="editor-source" />`, "Decides the chapter list, and is used for new chapters.")}
+        ${field("Backup sources", `<textarea name="backup_source_urls" rows="2" data-change="editor-backups" placeholder="One link per line">${esc(series.backup_source_urls.join("\n"))}</textarea>`, "Fill in missing chapters, or take over if the main source fails.")}
+        <div>${field("Bulk downloads from", `<select name="bulk_source_url" data-change="editor-bulk">${bulkOptions(series.source_url, series.backup_source_urls, series.bulk_source_url || "")}</select>`, "One of the backup sources, used when more than 5 chapters are waiting. New chapters still come from the source above.")}<div data-bulk></div></div>
         <div data-translator></div>
         ${field("Library title", `<input name="title" required maxlength="120" value="${esc(series.title)}" data-input="editor-title" />`)}
         ${matchField(series, series.metadata_provider_override || "")}
@@ -239,6 +288,7 @@ export function openEditor(series) {
   const form = dialog.querySelector("form");
   if (name !== folderName(series.title)) form.dataset.folderName = name;
   void showTranslators(form, series.preferred_translator || "auto");
+  void compareBulkSource(form);
 }
 
 on("submit", {
@@ -250,7 +300,8 @@ on("submit", {
       ...chosenMatch(),
       title: values.title.value.trim(),
       source_url: source,
-      backup_source_urls: values.backup_source_urls.value.split(/[\n,;]+/).map((url) => url.trim()).filter(Boolean),
+      backup_source_urls: linesOf(values.backup_source_urls.value),
+      bulk_source_url: values.bulk_source_url.value,
       folder: values.root && formFolder(form) !== joinFolder(splitFolder(series.folder).root, splitFolder(series.folder).name) ? formFolder(form) : series.folder,
       metadata_provider_override: values.metadata_provider_override.value || null,
       naming_format: values.naming_format.value.trim() || null,

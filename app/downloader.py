@@ -58,6 +58,34 @@ class RemovedFromQueue(DownloadCancelled):
     pass
 
 
+# More chapters than this waiting for one series is a big download, which its bulk source takes.
+BULK_THRESHOLD = 5
+
+
+@dataclass
+class BulkDownload:
+    """A big download of one series, and what its bulk source has of it."""
+
+    source_url: str
+    chapter_ids: set[int] = field(default_factory=set)
+    # Chapter number -> address, once the bulk source's list has been read.
+    addresses: dict[str, str] | None = None
+    # Chapters the bulk source could not deliver. They come from the series' own source.
+    failed_ids: set[int] = field(default_factory=set)
+
+    @property
+    def site(self) -> str:
+        return site_host(self.source_url)
+
+    def takes(self, chapter: dict[str, Any]) -> bool:
+        chapter_id = int(chapter["id"])
+        return (
+            chapter_id in self.chapter_ids
+            and chapter_id not in self.failed_ids
+            and (self.addresses is None or canonical_chapter_key(chapter["chapter_key"]) in self.addresses)
+        )
+
+
 class MangaDownloader:
     def __init__(
         self,
@@ -78,6 +106,7 @@ class MangaDownloader:
         self.site_limits = SiteLimits()
         # Series whose queue is waiting for a site to allow requests again.
         self._waiting_series: set[int] = set()
+        self._bulk_downloads: dict[int, BulkDownload] = {}
         self._cancelled_series: set[int] = set()
         # Old files last shown to the person, by series: only these may be deleted.
         self._old_files: dict[int, set[Path]] = {}
@@ -539,13 +568,28 @@ class MangaDownloader:
                     if int(item["id"]) not in attempted
                 ]
                 if not waiting:
+                    self._bulk_downloads.pop(series_id, None)
                     return
-                waits = {site: self.site_limits.wait_for(site) for site in {chapter_site(item) for item in waiting}}
-                chapter = next((item for item in waiting if not waits[chapter_site(item)]), None)
+                bulk = self._plan_bulk_download(series, waiting)
+                sites = {int(item["id"]): self.download_site(item) for item in waiting}
+                waits = {
+                    (site, from_bulk): self.site_limits.wait_for(site, bulk=from_bulk)
+                    for site, from_bulk in set(sites.values())
+                }
+                chapter = next((item for item in waiting if not waits[sites[int(item["id"])]]), None)
                 if chapter is not None:
+                    from_bulk = sites[int(chapter["id"])][1]
+                    if bulk and from_bulk and bulk.addresses is None:
+                        await self._read_bulk_source(series, bulk)
+                        if generation != self._library_generation:
+                            return
+                        continue
                     attempted.add(int(chapter["id"]))
                     note = ""
-                    if is_from_former_source(series, chapter):
+                    if bulk and from_bulk:
+                        address = bulk.addresses[canonical_chapter_key(chapter["chapter_key"])]
+                        chapter = {**chapter, "source_url": address}
+                    elif is_from_former_source(series, chapter):
                         if listing is None:
                             listing = await self._list_current_chapters(series)
                         if generation != self._library_generation:
@@ -553,10 +597,10 @@ class MangaDownloader:
                         chapter, note = self._with_current_address(series, chapter, listing)
                         if chapter is None:
                             continue
-                    if self.site_limits.wait_for(chapter_site(chapter)) or not await self._download_chapter(
-                        series, chapter, note
-                    ):
-                        # Its site wants a break, so this chapter gets another turn afterwards.
+                    if self.site_limits.wait_for(
+                        chapter_site(chapter), bulk=from_bulk
+                    ) or not await self._download_chapter(series, chapter, note, bulk if from_bulk else None):
+                        # Its site wants a break or could not deliver it, so this chapter gets another turn.
                         attempted.discard(int(chapter["id"]))
                     continue
             # The lock is free here, so series from other sites carry on.
@@ -569,6 +613,65 @@ class MangaDownloader:
                 self._waiting_series.discard(series_id)
             # Chapters queued again meanwhile rely on this queue to pick them up.
             attempted.clear()
+
+    def _plan_bulk_download(self, series: dict[str, Any], waiting: list[dict[str, Any]]) -> BulkDownload | None:
+        """Give a series' waiting chapters to its bulk source when there are many of them.
+
+        They stay there until the queue is empty. Later chapters are only added when they
+        are many as well, so a new chapter still comes from the series' own source.
+        """
+        series_id = int(series["id"])
+        source_url = str(series.get("bulk_source_url") or "")
+        if not source_url:
+            self._bulk_downloads.pop(series_id, None)
+            return None
+        bulk = self._bulk_downloads.get(series_id)
+        if bulk is None or bulk.source_url != source_url:
+            bulk = self._bulk_downloads[series_id] = BulkDownload(source_url)
+        new_ids = {int(item["id"]) for item in waiting} - bulk.chapter_ids
+        if len(new_ids) > BULK_THRESHOLD:
+            bulk.chapter_ids |= new_ids
+            # Its list may be older than these chapters.
+            bulk.addresses = None
+        return bulk
+
+    async def _read_bulk_source(self, series: dict[str, Any], bulk: BulkDownload) -> None:
+        series_id = int(series["id"])
+        try:
+            bulk.addresses = await self.bulk_addresses(series, bulk.source_url)
+        except Exception as exc:  # noqa: BLE001 - the series' own source still has the chapters
+            if is_refusal(exc):
+                pause = self.site_limits.refused(bulk.site, requested_wait(exc))
+                self._report_refusal(series_id, bulk.site, pause)
+                return
+            bulk.addresses = {}
+            self.store.add_event(
+                series_id, None, "warning", f"Bulk source {bulk.site} could not be read, so it is not used: {exc}"
+            )
+            return
+        chapters = [item for item in self.store.pending_chapters(series_id) if int(item["id"]) in bulk.chapter_ids]
+        found = sum(bulk.takes(item) for item in chapters)
+        rest = " The others come from the usual source." if found < len(chapters) else ""
+        self.store.add_event(
+            series_id, None, "info", f"Bulk source {bulk.site} has {found} of the {len(chapters)} waiting chapters.{rest}"
+        )
+
+    async def bulk_addresses(self, series: dict[str, Any], source_url: str) -> dict[str, str]:
+        """The address of each chapter number on a source."""
+        _, chapters = await self._discover_chapters(
+            source_url, preferred_translator=str(series.get("preferred_translator") or "auto")
+        )
+        addresses: dict[str, str] = {}
+        for item in chapters:
+            addresses.setdefault(canonical_chapter_key(item["chapter_key"]), str(item["url"]))
+        return addresses
+
+    def download_site(self, chapter: dict[str, Any]) -> tuple[str, bool]:
+        """The site a queued chapter comes from, and whether that is its series' bulk source."""
+        bulk = self._bulk_downloads.get(int(chapter["series_id"]))
+        if bulk and bulk.takes(chapter):
+            return bulk.site, True
+        return chapter_site(chapter), False
 
     async def _list_current_chapters(self, series: dict[str, Any]) -> list[dict[str, object]]:
         try:
@@ -612,6 +715,7 @@ class MangaDownloader:
         """Stop running work from writing into a newly imported library."""
         self._library_generation += 1
         self._old_files.clear()
+        self._bulk_downloads.clear()
 
     def _is_current(self, series_id: int, generation: int) -> bool:
         return (
@@ -776,8 +880,10 @@ class MangaDownloader:
         series: dict[str, Any],
         chapter: dict[str, Any],
         error_note: str = "",
+        bulk: BulkDownload | None = None,
     ) -> bool:
-        """Download one chapter. Returns False if its site refused, which leaves it queued."""
+        """Download one chapter. Returns False if it stays queued, because its site refused
+        or because its bulk source failed and the series' own source is next."""
         series_id = int(series["id"])
         chapter_id = int(chapter["id"])
         site = chapter_site(chapter)
@@ -789,15 +895,17 @@ class MangaDownloader:
             "info",
             f"Downloading {chapter['display_title']}.",
         )
-        if self.site_limits.chapter_started(site):
+        if self.site_limits.chapter_started(site, bulk=bulk is not None):
+            _, gap = self.site_limits.pace_for(site, bulk=bulk is not None) or (0, 0)
             self.store.add_event(
                 series_id,
                 None,
                 "info",
-                f"{site} refuses long queues, so its chapters now download more slowly, a few minutes apart.",
+                f"Downloads from {site} are now spaced out, {plain_duration(gap)} apart, so that it does not refuse them.",
             )
         staging_dir = self.work_dir / f"series-{series['id']}" / f"chapter-{chapter_id}"
         temp_destination: Path | None = None
+        reading_site = False
         try:
             export_series = self.identities.resolve(series, self.library_roots)
             export_chapter = canonical_chapter(export_series, chapter)
@@ -805,6 +913,7 @@ class MangaDownloader:
 
             await asyncio.sleep(self.request_delay)
             self._raise_if_stopped(series_id, chapter_id, generation)
+            reading_site = True
             images = await scraper.discover_page_images(
                 str(chapter["source_url"]),
                 request_delay=self.request_delay,
@@ -835,6 +944,7 @@ class MangaDownloader:
                     image_paths.append(image_path)
                     self.page_progress[chapter_id] = (len(image_paths), len(images))
 
+            reading_site = False
             destination = await asyncio.to_thread(
                 self._chapter_cbz_path,
                 export_series,
@@ -888,6 +998,18 @@ class MangaDownloader:
                 if self._is_current(series_id, generation):
                     self._keep_queued(series_id, chapter_id, site, pause)
                 return False
+            # Another site does not help against a full drive or a missing folder.
+            if bulk and reading_site and self._is_current(series_id, generation):
+                bulk.failed_ids.add(chapter_id)
+                self._return_to_queue(chapter_id)
+                self.store.add_event(
+                    series_id,
+                    chapter_id,
+                    "warning",
+                    f"Bulk source {site} could not deliver {chapter['display_title']}, so the usual source is next: "
+                    f"{str(exc) or type(exc).__name__}",
+                )
+                return False
             if generation == self._library_generation:
                 message = " ".join(filter(None, (error_note, str(exc) or type(exc).__name__)))
                 # A failed replacement leaves the earlier file in place.
@@ -910,9 +1032,15 @@ class MangaDownloader:
         return True
 
     def _keep_queued(self, series_id: int, chapter_id: int, site: str, pause: float) -> None:
+        self._return_to_queue(chapter_id)
+        self._report_refusal(series_id, site, pause)
+
+    def _return_to_queue(self, chapter_id: int) -> None:
         self.store.set_chapter_status(chapter_id, "pending", error=None)
         if chapter_id in self._removed_chapters:
             self.store.remove_from_queue(chapter_id)
+
+    def _report_refusal(self, series_id: int, site: str, pause: float) -> None:
         self.store.add_event(
             series_id,
             None,

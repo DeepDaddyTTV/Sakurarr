@@ -17,6 +17,8 @@ DAY = 24 * 60 * 60
 # Sites known to refuse a long backlog: chapters a day at full speed, then seconds between chapters.
 # Atsumaru gives no limit for apps, only that its premium accounts get 500 chapters a day.
 BACKLOG_PACE = {"atsu.moe": (15, 15 * 60)}
+# Chapters a day from any other site before rate-limited downloads space out the rest.
+FULL_SPEED = 15
 
 
 class SiteLimits:
@@ -24,6 +26,8 @@ class SiteLimits:
 
     def __init__(self, pace: dict[str, tuple[int, float]] | None = None) -> None:
         self._pace = BACKLOG_PACE if pace is None else pace
+        # Seconds between chapters on every site, while rate-limited downloads are on.
+        self.gap_everywhere: float | None = None
         self._paused_until: dict[str, float] = {}
         self._refusals: dict[str, int] = {}
         self._started: dict[str, deque[float]] = {}
@@ -44,21 +48,38 @@ class SiteLimits:
         self._paused_until.pop(site, None)
         self._refusals.pop(site, None)
 
-    def chapter_started(self, site: str) -> bool:
-        """Count a chapter. Returns whether the site's slower pace starts with this one."""
-        if site not in self._pace:
-            return False
-        self._started.setdefault(site, deque()).append(monotonic())
-        return self._recent(site) == self._pace[site][0]
+    def pace_for(self, site: str, *, bulk: bool = False) -> tuple[int, float] | None:
+        """Chapters a day at full speed, then seconds between chapters.
 
-    def wait_for(self, site: str) -> float:
+        ``bulk`` is for a site the person chose for big downloads. Only sites known to
+        refuse those are still spaced out then.
+        """
+        known = self._pace.get(site)
+        if self.gap_everywhere is None or bulk:
+            return known
+        return (known[0], max(known[1], self.gap_everywhere)) if known else (FULL_SPEED, self.gap_everywhere)
+
+    def chapter_started(self, site: str, *, bulk: bool = False) -> bool:
+        """Count a chapter. Returns whether the site's slower pace starts with this one."""
+        self._started.setdefault(site, deque()).append(monotonic())
+        pace = self.pace_for(site, bulk=bulk)
+        return pace is not None and self._recent(site) == pace[0]
+
+    def wait_for(self, site: str, *, bulk: bool = False) -> float:
         """Seconds until the next chapter may be requested from a site."""
-        ready_at = self._paused_until.get(site, 0.0)
-        if site in self._pace:
-            full_speed, gap = self._pace[site]
-            if self._recent(site) >= full_speed:
-                ready_at = max(ready_at, self._started[site][-1] + gap)
-        return max(0.0, ready_at - monotonic())
+        return self.start_times(site, 1, bulk=bulk)[0]
+
+    def start_times(self, site: str, count: int, *, bulk: bool = False) -> list[float]:
+        """Seconds until each of the next ``count`` chapters of a site may start at the earliest."""
+        now = monotonic()
+        ready = max(0.0, self._paused_until.get(site, 0.0) - now)
+        pace = self.pace_for(site, bulk=bulk)
+        if pace is None:
+            return [ready] * count
+        full_speed, gap = pace
+        free = max(0, full_speed - self._recent(site))
+        first_spaced = ready + gap if free else max(ready, self._started[site][-1] + gap - now)
+        return [ready if index < free else first_spaced + (index - free) * gap for index in range(count)]
 
     def paused(self) -> dict[str, float]:
         """Seconds left for each site that refused requests."""

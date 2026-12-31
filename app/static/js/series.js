@@ -69,7 +69,8 @@ function hero(series) {
   const cover = coverFor(series);
   const catalogs = Object.fromEntries((state.meta.metadata_providers || []).map((item) => [item.id, item.name]));
   const details = [typeLabel(series), publicationLabel(series), series.source_url ? `from ${siteName(series.source_url)}` : "Local files only"];
-  const backups = series.backup_source_urls.map(siteName).filter(Boolean);
+  const backups = series.backup_source_urls.filter((url) => url !== series.bulk_source_url).map(siteName).filter(Boolean);
+  const sources = [siteName(series.source_url), series.bulk_source_url ? `bulk from ${siteName(series.bulk_source_url)}` : "", backups.length ? `backup ${backups.join(", ")}` : series.bulk_source_url ? "" : "no backup"];
   const size = fileSize(series.size_bytes);
   return `
     <div class="hero" data-key="hero-${series.id}">
@@ -88,7 +89,7 @@ function hero(series) {
           <div class="ch">
             <span class="chip"><b style="background:var(--${progressColor(series)})"></b>${countLabel(series)}</span>
             ${size ? `<span class="chip">${icon("disk", { size: 16 })}${size}</span>` : ""}
-            ${webLink(series.source_url) ? `<a class="chip" href="${esc(series.source_url)}" target="_blank" rel="noreferrer">${icon("globe", { size: 16 })}${esc([siteName(series.source_url), backups.length ? `backup ${backups.join(", ")}` : "no backup"].join(", "))}</a>` : ""}
+            ${webLink(series.source_url) ? `<a class="chip" href="${esc(series.source_url)}" target="_blank" rel="noreferrer">${icon("globe", { size: 16 })}${esc(sources.filter(Boolean).join(", "))}</a>` : ""}
           </div>
           <div class="path">${esc(series.folder)}</div>
         </div>

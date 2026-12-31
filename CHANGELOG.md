@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.14.0
+
+### Added
+
+- **Bulk downloads from**: choose one of a series' backup sources for big downloads, in **Edit** or when you add it. It is used when more than 5 chapters are waiting. The main source still decides the chapter list and supplies new chapters.
+- Only chapters with the same number come from the bulk source, so nothing is doubled. The others, and any it cannot deliver, come from the main source. **Edit** shows how many of the missing chapters match before you save.
+- **Rate-limited downloads**, in Settings: spaces out large requests on every site to help prevent blocks. After 15 chapters from one site in 24 hours, the next ones start 5, 15, 30 or 60 minutes apart. It is off until you turn it on. A bulk source runs at full speed. Atsumaru stays spaced out whatever you choose.
+- The queue says which site is spaced out or paused, and when each of its chapters starts.
+
 ## 2.13.3
 
 ### Changed
