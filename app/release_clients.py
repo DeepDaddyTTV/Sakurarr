@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import re
@@ -128,8 +129,9 @@ class Prowlarr:
 class QBittorrent:
     name = "qBittorrent"
 
-    def __init__(self, url: str, username: str, password: str) -> None:
+    def __init__(self, url: str, username: str, password: str, folder_map: list[tuple[str, str]] | None = None) -> None:
         self.url, self.username, self.password = url.rstrip("/"), username, password
+        self.folder_map = folder_map or []
         self._cookies = httpx.Cookies()
 
     async def _call(self, method: str, path: str, **options: Any) -> httpx.Response:
@@ -163,7 +165,16 @@ class QBittorrent:
         own = str((categories.get(CATEGORY) or {}).get("savePath") or "").rstrip("/\\")
         preferences = read_json(self.name, await self._call("GET", "app/preferences"))
         base = str(preferences.get("save_path") or "").rstrip("/\\")
-        return own if is_absolute(own) else join_folder(base, own or CATEGORY)
+        folder = own if is_absolute(own) else join_folder(base, own or CATEGORY)
+        return folder if own else await asyncio.to_thread(self._folder_to_open, folder)
+
+    def _folder_to_open(self, folder: str) -> str:
+        """The usual folder, or one that Sakurarr was given if it cannot open the usual one."""
+        if not can_open(local_folder(folder, self.folder_map)):
+            for there, here in self.folder_map:
+                if is_windows(there) == is_windows(folder) and Path(here).is_dir():
+                    return join_folder(there, CATEGORY)
+        return folder
 
     async def add(self, release: ReleaseFile, name: str) -> str:
         """Start a torrent and return its id."""
@@ -256,12 +267,23 @@ class Sabnzbd:
             raise ServiceError(f"SABnzbd refused: {answer.get('error') or 'no reason given'}.")
         return answer
 
-    async def save_folder(self) -> str:
-        """Where downloads of Sakurarr's category go. The category must exist, and give each job its own folder."""
+    async def _categories(self) -> dict[str, str]:
         config = (await self._call("get_config", section="categories")).get("config") or {}
-        categories = {str(item.get("name")): str(item.get("dir") or "") for item in config.get("categories") or []}
+        return {str(item.get("name")): str(item.get("dir") or "") for item in config.get("categories") or []}
+
+    async def save_folder(self) -> str:
+        """Where downloads of Sakurarr's category go. Adds the category if SABnzbd does not have it yet."""
+        categories = await self._categories()
         if CATEGORY not in categories:
-            raise ServiceError(f"Add a category called {CATEGORY} in SABnzbd, under Config, Categories.")
+            try:
+                await self._call("set_config", section="categories", name=CATEGORY, dir=CATEGORY)
+                categories = await self._categories()
+            except ServiceOffline:
+                raise
+            except ServiceError:
+                pass  # Its settings can be locked.
+        if CATEGORY not in categories:
+            raise ServiceError(f"SABnzbd did not let Sakurarr add its category. Add one called {CATEGORY} under Config, Categories.")
         if categories[CATEGORY].endswith("*"):
             raise ServiceError(f"Remove the * at the end of the folder of the {CATEGORY} category in SABnzbd, so that downloads stay apart.")
         status = (await self._call("fullstatus", skip_dashboard="1")).get("status") or {}
@@ -399,6 +421,10 @@ def is_absolute(folder: str) -> bool:
     return folder.startswith(("/", "\\\\")) or bool(re.match(r"[A-Za-z]:[\\/]?", folder))
 
 
+def is_windows(folder: str) -> bool:
+    return not folder.startswith("/") or folder.startswith("//")
+
+
 def join_folder(base: str, name: str) -> str:
     return f"{base}{'\\' if '\\' in base else '/'}{name}"
 
@@ -417,8 +443,7 @@ def local_folder(folder: str, folder_map: list[tuple[str, str]]) -> str:
     for there, here in folder_map:
         start = there.replace("\\", "/")
         # Windows does not tell capitals apart.
-        is_windows = not start.startswith("/") or start.startswith("//")
-        same = plain[: len(start)].casefold() == start.casefold() if is_windows else plain.startswith(start)
+        same = plain[: len(start)].casefold() == start.casefold() if is_windows(there) else plain.startswith(start)
         if same and plain[len(start) : len(start) + 1] in {"", "/"}:
             return f"{here.rstrip('/')}{plain[len(start) :].rstrip('/')}" or "/"
     return folder

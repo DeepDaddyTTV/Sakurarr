@@ -871,7 +871,7 @@ async def test_services(payload: ServiceSettings) -> dict[str, Any]:
     if values["prowlarr_url"]:
         tests["prowlarr"] = test_service(lambda: test_prowlarr(values["prowlarr_url"], values["prowlarr_key"]))
     if values["qbittorrent_url"]:
-        torrents = QBittorrent(values["qbittorrent_url"], values["qbittorrent_username"], values["qbittorrent_password"])
+        torrents = QBittorrent(values["qbittorrent_url"], values["qbittorrent_username"], values["qbittorrent_password"], releases.folder_map)
         tests["qbittorrent"] = test_service(lambda: test_client(torrents, releases.folder_map))
     if values["sabnzbd_url"]:
         tests["sabnzbd"] = test_service(lambda: test_client(Sabnzbd(values["sabnzbd_url"], values["sabnzbd_key"]), releases.folder_map))

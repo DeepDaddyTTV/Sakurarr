@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.18.1
+
+### Changed
+
+- Sakurarr adds its `sakurarr` category to SABnzbd by itself, when you press **Test all** or download the first release. Before, you had to add it.
+- If Sakurarr cannot open the folder qBittorrent normally saves to, it uses a folder from `SAKURARR_DOWNLOAD_FOLDERS` for its own downloads. qBittorrent's own settings stay as they are.
+
 ## 2.18.0
 
 ### Added

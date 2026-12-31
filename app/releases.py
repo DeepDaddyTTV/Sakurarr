@@ -119,14 +119,15 @@ class Releases:
 
     def client(self, protocol: str) -> QBittorrent | Sabnzbd | None:
         if protocol == "torrent":
-            kind, names = QBittorrent, ("qbittorrent_url", "qbittorrent_username", "qbittorrent_password")
+            names = ("qbittorrent_url", "qbittorrent_username", "qbittorrent_password")
         else:
-            kind, names = Sabnzbd, ("sabnzbd_url", "sabnzbd_key")
+            names = ("sabnzbd_url", "sabnzbd_key")
         values = self._settings(*names)
         if not values[0]:
             return None
         # Kept, so that qBittorrent is not asked to sign in every few seconds.
-        return self._clients.setdefault((protocol, *values), kind(*values))
+        client = QBittorrent(*values, self.folder_map) if protocol == "torrent" else Sabnzbd(*values)
+        return self._clients.setdefault((protocol, *values), client)
 
     def is_ready(self) -> bool:
         return bool(self.prowlarr() and (self.client("torrent") or self.client("usenet")))

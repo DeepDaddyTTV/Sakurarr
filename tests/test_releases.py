@@ -516,6 +516,51 @@ def test_qbittorrent_folders_on_windows(own: str, expected: str, monkeypatch: py
     assert asyncio.run(releases_module.QBittorrent("http://q", "", "").save_folder()) == expected
 
 
+@pytest.mark.parametrize(
+    ("usual", "own", "expected"),
+    [
+        ("C:\\Else", "", "D:\\Downloads\\sakurarr"),
+        ("D:\\Downloads\\torrents", "", "D:\\Downloads\\torrents\\sakurarr"),
+        # A folder the person chose stays, and so does one on another kind of computer.
+        ("C:\\Else", "C:\\Manga", "C:\\Manga"),
+        ("/no-such-folder", "", "/no-such-folder/sakurarr"),
+    ],
+)
+def test_qbittorrent_uses_a_folder_that_can_be_opened(usual: str, own: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "torrents").mkdir()
+    answers = {"app/version": "v5.0.1", "torrents/categories": {"sakurarr": {"savePath": own}}, "app/preferences": {"save_path": usual}}
+
+    async def call(_: object, method: str, path: str, **options: object) -> httpx.Response:
+        answer = answers[path]
+        return httpx.Response(200, text=answer) if isinstance(answer, str) else httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(releases_module.QBittorrent, "_call", call)
+    client = releases_module.QBittorrent("http://q", "", "", [("D:\\Downloads", str(tmp_path))])
+    assert asyncio.run(client.save_folder()) == expected
+
+
+@pytest.mark.parametrize("is_locked", [False, True])
+def test_sabnzbd_gets_its_category(is_locked: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    categories = [{"name": "tv", "dir": "tv"}]
+
+    async def call(_: object, mode: str, files: object = None, **values: str) -> dict[str, Any]:
+        if mode == "set_config":
+            if is_locked:
+                raise ServiceError("SABnzbd refused: Configuration locked.")
+            categories.append({"name": values["name"], "dir": values["dir"]})
+        return {"config": {"categories": categories}} if mode == "get_config" else {"status": {"completedir": "D:\\Done"}}
+
+    monkeypatch.setattr(releases_module.Sabnzbd, "_call", call)
+    client = releases_module.Sabnzbd("http://s", "key")
+    if is_locked:
+        with pytest.raises(ServiceError, match="Add one called sakurarr"):
+            asyncio.run(client.save_folder())
+        return
+    assert asyncio.run(client.save_folder()) == "D:\\Done\\sakurarr"
+    assert asyncio.run(client.save_folder()) == "D:\\Done\\sakurarr"
+    assert [item["name"] for item in categories] == ["tv", "sakurarr"]
+
+
 # Settings
 
 

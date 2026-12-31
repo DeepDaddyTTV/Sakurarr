@@ -20,7 +20,7 @@ function valueField([name, label]) {
 export const serviceFields = () => `
   ${SERVICES.map(([id, title, example, others]) => `<div class="svc"><h3 class="h">${title}</h3>
     <div class="two ${others.length > 1 ? "three" : ""}">${field("Address", `<input name="${id}_url" type="text" inputmode="url" maxlength="600" autocomplete="off" value="${esc(state.settings[`${id}_url`] || "")}" placeholder="${example}" />`)}${others.map(valueField).join("")}</div><div data-told="${id}" role="status"></div></div>`).join("")}
-  <div class="two">${field("Category", `<input value="${esc(state.settings.release_category)}" readonly />`, "Sakurarr only touches downloads in this category. SABnzbd needs a category with this name.")}
+  <div class="two">${field("Category", `<input value="${esc(state.settings.release_category)}" readonly />`, "Sakurarr only touches downloads in this category. It adds the category by itself.")}
     ${field("After importing a torrent", `<select name="release_after">${options([["keep", "Keep the torrent, so it goes on seeding"], ["remove", "Remove the torrent and its files"]], state.settings.release_after)}</select>`, "Usenet downloads are cleared once every file is imported.")}</div>
   <button class="btn" type="button" data-click="test-services">Test all</button>`;
 
