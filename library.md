@@ -36,7 +36,7 @@ Hidden series are still checked and downloaded. A problem with one still shows i
 
 {% include shot.html name="series" alt="A series page, with its details at the top and a group of chapters below." %}
 
-Chapters are in groups of 50 that open and close. The status of each one is **CBZ**, **Downloading**, **Queued**, **Missing**, **Failed** or **Not chosen**. A chapter that failed shows the reason.
+Chapters are in groups of 50 that open and close. The status of each one is **CBZ**, **Downloading**, **Queued**, **Paused**, **Missing**, **Failed** or **Not chosen**. A chapter that failed shows the reason, and one that waits for its site shows when it starts. **Paused** means that the site [refused too many requests](troubleshooting.html#downloads-from-a-site-are-paused).
 
 - **Refresh & scan** looks for new chapters now.
 - **Download missing** queues every monitored chapter without a file.
