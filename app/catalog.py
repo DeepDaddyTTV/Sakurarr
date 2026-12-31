@@ -240,7 +240,7 @@ def merge_sources(
     wanted_words = set(wanted.split())
 
     def closeness(result: dict[str, Any]) -> tuple[int, int, int]:
-        keys = [key_of(title) for title in result.pop("titles")]
+        keys = [key_of(title) for title in result["titles"]]
         exact = result["exact"] = any(key == wanted for key in keys)
         contains = any(wanted and wanted in key for key in keys)
         shared = max((len(wanted_words & set(key.split())) for key in keys), default=0)

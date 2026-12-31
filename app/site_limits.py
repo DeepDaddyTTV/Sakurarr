@@ -81,6 +81,10 @@ class SiteLimits:
         first_spaced = ready + gap if free else max(ready, self._started[site][-1] + gap - now)
         return [ready if index < free else first_spaced + (index - free) * gap for index in range(count)]
 
+    def known_sites(self) -> set[str]:
+        """Sites known to refuse a big download."""
+        return set(self._pace)
+
     def paused(self) -> dict[str, float]:
         """Seconds left for each site that refused requests."""
         now = monotonic()

@@ -152,7 +152,7 @@ export async function showTranslators(form, selected = "auto") {
 
 // ---------- bulk source ----------
 
-export const bulkOptions = (source, backups, selected) =>
+const bulkOptions = (source, backups, selected) =>
   options([["", `Same as source${siteName(source) ? ` (${siteName(source)})` : ""}`], ...backups.map((url) => [url, siteName(url) || url])], selected);
 
 const linesOf = (text) => text.split(/[\n,;]+/).map((url) => url.trim()).filter(Boolean);

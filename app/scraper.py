@@ -1545,6 +1545,20 @@ async def resolve_series_artwork(
     })
 
 
+def searchable_sites() -> list[tuple[dict[str, object], dict[str, object]]]:
+    """Every site that can be searched by title, with its group."""
+    return [
+        (group, site)
+        for group in SUPPORTED_SOURCE_GROUPS
+        if str(group["provider"]) in SEARCHABLE_PROVIDERS
+        for site in group["sites"]
+    ]
+
+
+def url_site(url: object) -> str:
+    return (urlparse(str(url)).hostname or "").removeprefix("www.")
+
+
 async def search_supported_series(query: str, limit: int = 12) -> list[dict[str, object]]:
     cleaned = " ".join(str(query or "").strip().split())
     if len(cleaned) < 2:
@@ -1564,25 +1578,19 @@ async def search_supported_series(query: str, limit: int = 12) -> list[dict[str,
             except Exception:
                 return []
 
-    searchable_sites = [
-        (group, site)
-        for group in SUPPORTED_SOURCE_GROUPS
-        if str(group["provider"]) in SEARCHABLE_PROVIDERS
-        for site in group["sites"]
-    ]
-
+    all_sites = searchable_sites()
     primary_sites = [
         (group, site)
-        for group, site in searchable_sites
+        for group, site in all_sites
         if str(site["domain"]) in PRIMARY_SOURCE_SEARCH_DOMAINS
     ]
     fallback_sites = [
         (group, site)
-        for group, site in searchable_sites
+        for group, site in all_sites
         if str(site["domain"]) not in PRIMARY_SOURCE_SEARCH_DOMAINS and not site.get("nsfw")
     ]
     # Adult sites are full of works named after other series, so they only answer when nothing else does.
-    nsfw_sites = [(group, site) for group, site in searchable_sites if site.get("nsfw")]
+    nsfw_sites = [(group, site) for group, site in all_sites if site.get("nsfw")]
 
     primary_tasks = [run_site_search(group, site) for group, site in primary_sites]
     results = await asyncio.gather(*primary_tasks) if primary_tasks else []

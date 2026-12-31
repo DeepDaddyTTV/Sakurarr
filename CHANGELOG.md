@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.15.0
+
+### Added
+
+- **Add new** recommends which site to follow and which to keep as backups. It compares the sites' chapter lists: the main source has the newest chapters with few gaps, and up to two backups number the series the same way and have the most of its chapters. When the main source refuses big downloads, as Atsumaru does, a backup is recommended for those.
+- The dialog shows every site in one table with the reason, and the recommended ones already chosen. You can change any of it. When you paste a link, that site stays the main source. It also looks for the series on the sites the search did not ask, so there are more backups to choose from.
+- The first three search results on several sites show their recommended sources as well.
+
+### Changed
+
+- A site that numbers a series differently, or that cannot be read, is no longer chosen as a backup by itself when you add a series.
+
 ## 2.14.0
 
 ### Added

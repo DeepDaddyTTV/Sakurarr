@@ -1109,7 +1109,7 @@ def chapter_site(chapter: dict[str, Any]) -> str:
 
 
 def site_host(url: object) -> str:
-    return (urlparse(str(url)).hostname or "").removeprefix("www.")
+    return scraper.url_site(url)
 
 
 def describe_link(file: dict[str, Any], chapter: dict[str, Any]) -> dict[str, Any]:

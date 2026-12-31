@@ -27,6 +27,7 @@ from .library_folders import chapter_range, chapters_in_names, describe_numbers,
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
 from .site_limits import SiteLimits, plain_duration
+from .source_compare import MOST_SITES, SourceCompare, find_more
 from .store import DEFAULT_NAMING_FORMAT, EVENT_FILTERS, Store, canonical_chapter_key
 
 
@@ -150,6 +151,8 @@ downloader = MangaDownloader(
     request_delay=REQUEST_DELAY,
 )
 downloader.site_limits = SiteLimits({"atsu.moe": (ATSUMARU_FULL_SPEED, ATSUMARU_GAP_MINUTES * 60)})
+
+source_compare = SourceCompare()
 
 
 def apply_download_pace() -> None:
@@ -404,6 +407,21 @@ class QueueRemoval(ChapterSelection):
     stop_monitoring: bool = False
 
 
+class SourcesToCompare(BaseModel):
+    urls: list[str] = Field(min_length=1, max_length=MOST_SITES)
+
+    @field_validator("urls")
+    @classmethod
+    def require_supported_sites(cls, values: list[str]) -> list[str]:
+        if not all(scraper.host_is_supported(url) for url in values):
+            raise ValueError("Each link must be from a supported site.")
+        return list(dict.fromkeys(values))
+
+
+class MoreSources(SourcesToCompare):
+    titles: list[str] = Field(min_length=1, max_length=60)
+
+
 class SeriesUpdate(SeriesCreate):
     pass
 
@@ -612,6 +630,8 @@ async def get_meta() -> dict[str, Any]:
         "supported_source_count": scraper.supported_source_count(),
         "supported_sources": scraper.list_supported_sources(),
         "metadata_providers": METADATA_PROVIDERS,
+        # Atsumaru is searched through its own catalog.
+        "searched_site_count": 1 + sum(not site.get("nsfw") for _, site in scraper.searchable_sites()),
     }
 
 
@@ -1762,6 +1782,18 @@ async def discover_series(query: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"query": cleaned, "results": results}
+
+
+@app.post("/api/discover/more")
+async def discover_more_sources(payload: MoreSources) -> dict[str, Any]:
+    """Look for a title on the sites a search did not ask or that did not have it."""
+    return {"sources": await find_more(payload.titles, payload.urls)}
+
+
+@app.post("/api/discover/compare")
+async def compare_sources(payload: SourcesToCompare) -> dict[str, Any]:
+    """Recommend a main source, backups and a bulk source for one series."""
+    return await source_compare.compare(payload.urls, downloader.site_limits, downloader.request_delay)
 
 
 def run_in_background(work: Coroutine[Any, Any, None]) -> None:

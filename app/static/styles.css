@@ -290,6 +290,16 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .f { display: block; margin-bottom: 18px; min-width: 0; }
 .f > span:first-child, .f > label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; color: var(--soft); }
 .f small { display: block; margin-top: 5px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
+.srcs { border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); overflow: hidden; }
+.srow { display: grid; grid-template-columns: 44px 56px 1fr; align-items: center; padding: 10px 12px; border-top: 1px solid var(--line); }
+.srow:first-child { border-top: 0; }
+.srow.head { padding-block: 7px; font-size: 12px; color: var(--mute); }
+.srow i { font-style: normal; }
+.f .srow input { width: 17px; height: 17px; min-height: 17px; padding: 0; margin: 0; accent-color: var(--pri); }
+.srow strong { font-size: 14px; font-weight: 600; margin-right: 8px; }
+.srow .pill { font-size: 11px; padding: 3px 8px; }
+.srow small { margin-top: 3px; }
+.srow.off strong { color: var(--soft); }
 .f + [data-bulk] { margin-top: -8px; }
 .bulk-note { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 16px; font-size: 12px; }
 .bulk-note svg { flex: none; margin-top: 1px; }
@@ -408,6 +418,9 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
 .result h2 { overflow-wrap: anywhere; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
 .result .pill { white-space: normal; }
+.roles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 10px; font-size: 13px; }
+.roles .sub { margin: 0; }
+.role em { font-style: normal; color: var(--mute); margin-right: 6px; }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 0; }
 .folders { overflow: hidden; }
 .folders button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; text-align: left; border-top: 1px solid var(--line); }
