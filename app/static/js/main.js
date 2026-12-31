@@ -23,6 +23,9 @@ const PAGES = {
   system: systemPage,
 };
 const REFRESH_SECONDS = 5;
+const REFRESH_LIMIT_SECONDS = 30;
+// The version these files belong to, from their own address: /static/v/<version>/js/main.js.
+const OWN_VERSION = decodeURIComponent(import.meta.url.match(/\/static\/v\/([^/]+)\//)?.[1] || "");
 
 const areas = Object.fromEntries(["nav", "pane", "content", "toolbar", "body", "footer", "suggestions", "rail", "tabs"].map((id) => [id, document.getElementById(id)]));
 const searchBox = document.getElementById("search");
@@ -153,19 +156,38 @@ function tabs(withHistory) {
 export async function refresh() {
   // Work that finishes during a refresh needs a new one, not the old answer.
   if (refreshing) await refreshing.catch(() => {});
-  refreshing ||= loadEverything().finally(() => {
+  refreshing ||= withinLimit(loadEverything()).finally(() => {
     refreshing = null;
   });
   return refreshing;
 }
 
+// A request can go unanswered, for example when the server restarts or a tablet sleeps.
+// Without a limit the page would wait for it forever, and never notice an update.
+function withinLimit(work) {
+  let limit;
+  const tooLong = new Promise((_, reject) => {
+    limit = setTimeout(() => reject(new Error("Sakurarr did not answer in time.")), REFRESH_LIMIT_SECONDS * 1000);
+  });
+  return Promise.race([work, tooLong]).finally(() => clearTimeout(limit));
+}
+
+// At most once a minute, so a page that stays old cannot reload over and over.
+function mayReload() {
+  const key = "sakurarr-reloaded-at";
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(key)) < 60_000) return false;
+    sessionStorage.setItem(key, Date.now());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function loadEverything() {
   const [status, { series }] = await Promise.all([get(`/api/status?${hideNsfw()}`), get("/api/series")]);
-  if (state.status.version && state.status.version !== status.version) {
-    // The app was updated while this page was open.
-    location.reload();
-    return;
-  }
+  // The app was updated while this page was open, or the browser reopened an old copy of it.
+  if ((OWN_VERSION || state.status.version || status.version) !== status.version && mayReload()) return void location.reload();
   state.status = status;
   state.series = series;
   accountMenu.hidden = !status.login_enabled;

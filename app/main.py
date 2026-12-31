@@ -13,10 +13,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
@@ -141,6 +141,14 @@ LIBRARY_ROOTS = parse_library_roots()
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 app = FastAPI(title="Sakurarr")
+class VersionedFiles(StaticFiles):
+    """The same files under /static/v/<version>/, so a browser never reuses scripts of an older version."""
+
+    def get_path(self, scope: Any) -> str:
+        return super().get_path(scope).partition(os.sep)[2]
+
+
+app.mount("/static/v", VersionedFiles(directory=Path(__file__).parent / "static"), name="versioned-static")
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 store = Store(DATA_DIR / "app.db")
@@ -588,8 +596,11 @@ async def shutdown() -> None:
 
 
 @app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+async def index() -> HTMLResponse:
+    page = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    for name in ("styles.css", "js/main.js"):
+        page = page.replace(f'"/static/{name}"', f'"/static/v/{quote(APP_VERSION, safe="")}/{name}"')
+    return HTMLResponse(page)
 
 
 @app.get("/sw.js")

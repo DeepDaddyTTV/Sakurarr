@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.16.1
+
+### Fixed
+
+- After an update, Safari could reopen a tab with the old page, and new settings such as **Bulk downloads from** were missing until a reload. The page now knows its own version and reloads itself when the server runs another one.
+- A page stopped refreshing for good when the server never answered one of its requests. It now gives up after 30 seconds and tries again.
+
 ## 2.16.0
 
 ### Added

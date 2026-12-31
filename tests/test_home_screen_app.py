@@ -75,6 +75,24 @@ def test_offline_page_and_everything_it_needs_load_without_a_session() -> None:
         assert request("GET", path).status_code == 200, path
 
 
+def test_page_loads_scripts_of_its_own_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Safari reopened an old page with old scripts after an update, so each version has its own addresses."""
+    monkeypatch.setattr(main, "APP_VERSION", "9.8.7")
+    signed_in = {"auth": ("reader", "password")}
+    page = request("GET", "/", **signed_in)
+    assert page.headers["cache-control"] == "no-cache"
+    for name in ("styles.css", "js/main.js"):
+        assert f'"/static/v/9.8.7/{name}"' in page.text
+        assert f'"/static/{name}"' not in page.text
+        # An older page still gets files, notices the new version and reloads.
+        for version in ("9.8.7", "1.0.0"):
+            versioned = request("GET", f"/static/v/{version}/{name}", **signed_in)
+            assert versioned.text == (STATIC / name).read_text(encoding="utf-8")
+            assert versioned.headers["cache-control"] == "no-cache"
+    assert request("GET", "/static/v/9.8.7/js/main.js").status_code == 401
+    assert request("GET", "/static/v/9.8.7/../../main.py", **signed_in).status_code == 404
+
+
 def test_the_rest_of_the_app_still_needs_a_sign_in() -> None:
     assert request("GET", "/static/js/main.js").status_code == 401
     assert request("GET", "/api/series").status_code == 401
