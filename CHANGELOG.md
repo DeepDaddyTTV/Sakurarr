@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.16.0
+
+### Added
+
+- A series page shows why a queued chapter is not moving. When its site refuses downloads, a note says so and when Sakurarr tries again, and the chapter reads **Paused** with the same time. When a site's chapters are spaced out, each one shows when it starts.
+
+### Fixed
+
+- Restarting or updating Sakurarr no longer forgets that a site asked for a break. It waits for the rest of the pause, and still counts the chapters of the last 24 hours.
+
 ## 2.15.0
 
 ### Added
