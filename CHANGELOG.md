@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.13.1
+
+### Fixed
+
+- When a site answers "429 Too Many Requests", Sakurarr now pauses downloads from that site and keeps its chapters in the queue. Before, every queued chapter failed one after another. It waits as long as the site asks, or 15 minutes if the site does not say, and longer after each new refusal, up to 6 hours. Then it tries one chapter before going on. Downloads from other sites continue. System shows which site is paused and when it is tried again.
+
+### Changed
+
+- Long Atsumaru queues download more slowly, because the site refuses them. After 50 chapters in 24 hours, the next ones start at least 4 minutes apart.
+
+Chapters that already failed stay as they are. Queue them again yourself once the site accepts requests.
+
 ## 2.13.0
 
 ### Added

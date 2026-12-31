@@ -1644,7 +1644,12 @@ async def find_problems(*, fresh: bool = False) -> list[dict[str, Any]]:
         found = await asyncio.to_thread(health.folder_problems, LIBRARY_ROOTS, WORK_DIR)
         folder_health = (monotonic(), found)
     missing_files = store.missing_file_counts() if file_sizes_known else {}
-    return folder_health[1] + health.series_problems(store.list_series(), missing_files)
+    problems = [
+        *folder_health[1],
+        *health.site_problems(downloader.site_limits.paused()),
+        *health.series_problems(store.list_series(), missing_files),
+    ]
+    return sorted(problems, key=lambda item: item["level"] != "error")
 
 
 @app.get("/api/queue")

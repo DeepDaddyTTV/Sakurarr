@@ -7,6 +7,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from .site_limits import plain_duration
+
 LOW_SPACE_BYTES = 5 * 1024**3
 
 
@@ -26,6 +28,14 @@ def folder_problems(library_roots: list[Path], work_dir: Path) -> list[dict[str,
             if free < LOW_SPACE_BYTES:
                 problems.append(problem("warning", f"{path} is almost full", f"{free / 1024**3:.1f} GB left."))
     return problems
+
+
+def site_problems(paused: dict[str, float]) -> list[dict[str, Any]]:
+    """``paused`` holds the seconds left for each site that refused requests."""
+    return [
+        problem("warning", f"Downloads from {site} are paused", f"The site refused requests because there were too many. Sakurarr tries again in {plain_duration(seconds)}, and queued chapters are kept.")
+        for site, seconds in sorted(paused.items())
+    ]
 
 
 def series_problems(series_list: list[dict[str, Any]], missing_files: dict[int, int]) -> list[dict[str, Any]]:
