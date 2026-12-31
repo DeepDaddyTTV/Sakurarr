@@ -15,7 +15,7 @@ The series page shows **The last check failed** and the reason. The site may be 
 
 Some sites refuse requests when there were too many, with the error "429 Too Many Requests". Sakurarr then stops downloading from that site and keeps its chapters in the queue. **System** shows which site is paused and when it is tried again. Sakurarr waits as long as the site asks, or 15 minutes if the site does not say, and up to 6 hours if it keeps refusing. Other sites continue.
 
-Atsumaru refuses long queues. After 15 chapters in 24 hours, Sakurarr starts the next ones at least 5 minutes apart. Two [Docker settings](docker-settings.html) change this.
+Atsumaru refuses long queues. After 15 chapters in 24 hours, Sakurarr starts the next ones at least 15 minutes apart, which is about 100 a day. Two [Docker settings](docker-settings.html) change this.
 
 Chapters that failed with this error before version 2.13.1 have to be queued again by hand.
 
