@@ -17,7 +17,7 @@ Some sites refuse requests when there were too many, with the error "429 Too Man
 
 Atsumaru refuses long queues. After 15 chapters in 24 hours, Sakurarr starts the next ones at least 15 minutes apart, which is about 100 a day. Two [Docker settings](docker-settings.html) change this.
 
-To make this less likely, choose another site for [big downloads](sources.html#bulk-downloads), or turn on [Rate-limited downloads](settings.html#downloads).
+To download the waiting chapters elsewhere, [move them to another site](wanted-and-queue.html#move-chapters-to-another-site). To make this less likely, choose another site for [big downloads](sources.html#bulk-downloads), or turn on [Rate-limited downloads](settings.html#downloads).
 
 Chapters that failed with this error before version 2.13.1 have to be queued again by hand.
 

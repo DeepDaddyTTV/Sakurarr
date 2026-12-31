@@ -42,7 +42,9 @@ curl -u your-name http://localhost:18080/api/wanted
 | Request | What it does |
 | --- | --- |
 | `GET /api/wanted` | Monitored chapters without a file |
-| `GET /api/queue` | What is downloading and waiting |
+| `GET /api/queue` | What is downloading and waiting. Add `?site=weebcentral.com` for one source |
+| `POST /api/queue/source-check` | Count the queued chapters that another source has, with `{"series_id": 1, "url": "…", "chapter_ids": [1, 2]}` |
+| `POST /api/queue/move` | Download queued chapters from another source, with `{"moves": […], "remove_rest": false}`, where each move is like the check above |
 | `POST /api/chapters/queue` | Queue chapters, with `{"chapter_ids": [1, 2]}` |
 | `POST /api/chapters/monitor` | Monitor chapters, with `{"chapter_ids": [1, 2], "monitored": true}` |
 | `POST /api/queue/remove` | Remove chapters from the queue, with `{"chapter_ids": [1, 2]}` |
