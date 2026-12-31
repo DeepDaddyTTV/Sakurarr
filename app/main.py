@@ -26,7 +26,7 @@ from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
-from .release_clients import CATEGORY, QBittorrent, Sabnzbd, ServiceError
+from .release_clients import CATEGORY, QBittorrent, Sabnzbd, ServiceError, read_folder_map
 from .releases import Releases, test_client, test_prowlarr, test_service
 from .site_limits import SiteLimits, plain_duration
 from .source_compare import MOST_SITES, SourceCompare, find_more
@@ -194,6 +194,8 @@ releases = Releases(
     downloader,
     run_in_background=lambda work: run_in_background(work),
     schedule_download=lambda series_id: schedule_download(series_id),
+    # For download clients that call their folder by another path, such as one on Windows.
+    folder_map=read_folder_map(read_option("DOWNLOAD_FOLDERS")),
 )
 monitor_task: asyncio.Task[None] | None = None
 background_tasks: set[asyncio.Task[None]] = set()
@@ -845,9 +847,9 @@ async def test_services(payload: ServiceSettings) -> dict[str, Any]:
         tests["prowlarr"] = test_service(lambda: test_prowlarr(values["prowlarr_url"], values["prowlarr_key"]))
     if values["qbittorrent_url"]:
         torrents = QBittorrent(values["qbittorrent_url"], values["qbittorrent_username"], values["qbittorrent_password"])
-        tests["qbittorrent"] = test_service(lambda: test_client(torrents))
+        tests["qbittorrent"] = test_service(lambda: test_client(torrents, releases.folder_map))
     if values["sabnzbd_url"]:
-        tests["sabnzbd"] = test_service(lambda: test_client(Sabnzbd(values["sabnzbd_url"], values["sabnzbd_key"])))
+        tests["sabnzbd"] = test_service(lambda: test_client(Sabnzbd(values["sabnzbd_url"], values["sabnzbd_key"]), releases.folder_map))
     return dict(zip(tests, await asyncio.gather(*tests.values())))
 
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.17.2
+
+### Added
+
+- `SAKURARR_DOWNLOAD_FOLDERS` tells Sakurarr where it finds the downloads of a qBittorrent or SABnzbd that runs on Windows, outside Docker. For example, `D:\Downloads=/downloads`.
+
 ## 2.17.1
 
 ### Fixed

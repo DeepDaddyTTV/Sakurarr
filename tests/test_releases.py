@@ -8,10 +8,11 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from app import main, releases as releases_module
-from app.release_clients import ClientDownload, ReleaseFile, ServiceError, ServiceOffline, magnet_hash, torrent_files, torrent_hash
+from app.release_clients import ClientDownload, ReleaseFile, ServiceError, ServiceOffline, local_folder, magnet_hash, read_folder_map, torrent_files, torrent_hash
 from app.store import IN_RELEASE
 from app.volume_lists import VolumeList
 from test_reliability import JPEG, add_series, chapter, library, request  # noqa: F401
@@ -474,6 +475,45 @@ def test_archives_that_are_not_zip_files_are_unpacked(client: FakeClient, tmp_pa
     subprocess.run(["bsdtar", "--format=7zip", "-cf", str(archive), "-C", str(pages), "."], check=True)
     download(series_id, client)
     assert [by_key(series_id)[key]["page_count"] for key in "12"] == [3, 3]
+
+
+# Download clients on Windows
+
+
+def test_windows_folders_are_found_inside_the_container() -> None:
+    folders = read_folder_map("D:\\Files\\1. Done=/downloads; D:\\Files\\1. Done\\nzb\\ = /nzb")
+    assert local_folder("d:/files/1. done", folders) == "/downloads"
+    assert local_folder("D:\\Files\\1. Done\\sakurarr\\A v01", folders) == "/downloads/sakurarr/A v01"
+    assert local_folder("D:\\Files\\1. Done\\nzb\\a.cbz", folders) == "/nzb/a.cbz"
+    assert local_folder("D:\\Files\\1. Done old\\a", folders) == "D:\\Files\\1. Done old\\a"
+    assert local_folder("/data/a", read_folder_map("/Data=/x")) == "/data/a"
+
+
+def test_a_download_on_windows_is_imported_and_cleared(client: FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    use_results(monkeypatch, [result(NAME, protocol="usenet", age=3)])
+    main.releases.folder_map = [("D:\\Downloads", str(client.folder))]
+    series_id = make_series()
+    file = comic(client.folder / "sakurarr" / "job" / "Example v01.cbz", numbered(1, 2))
+    client.look_at = ClientDownload("done", 1, "", "D:\\Downloads\\sakurarr\\job\\Example v01.cbz")
+
+    async def work() -> None:
+        await grab(series_id)
+        await settle()
+
+    asyncio.run(work())
+    assert by_key(series_id)["1"]["status"] == "downloaded" and not file.parent.exists()
+
+
+@pytest.mark.parametrize(("own", "expected"), [("", "D:\\D\\sakurarr"), ("Q:\\manga", "Q:\\manga")])
+def test_qbittorrent_folders_on_windows(own: str, expected: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = {"app/version": "v5.0.1", "torrents/categories": {"sakurarr": {"savePath": own}}, "app/preferences": {"save_path": "D:\\D"}}
+
+    async def call(_: object, method: str, path: str, **options: object) -> httpx.Response:
+        answer = answers[path]
+        return httpx.Response(200, text=answer) if isinstance(answer, str) else httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(releases_module.QBittorrent, "_call", call)
+    assert asyncio.run(releases_module.QBittorrent("http://q", "", "").save_folder()) == expected
 
 
 # Settings

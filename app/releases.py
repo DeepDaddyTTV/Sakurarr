@@ -27,6 +27,8 @@ from .release_clients import (
     Sabnzbd,
     ServiceError,
     can_open,
+    is_absolute,
+    local_folder,
     size_label,
     torrent_files,
 )
@@ -92,9 +94,11 @@ class Releases:
         *,
         run_in_background: Callable[[Coroutine[Any, Any, None]], None],
         schedule_download: Callable[[int], None],
+        folder_map: list[tuple[str, str]] | None = None,
     ) -> None:
         self.store, self.downloader = store, downloader
         self.run_in_background, self.schedule_download = run_in_background, schedule_download
+        self.folder_map = folder_map or []
         self.volume_lists = VolumeLists()
         self._searches: dict[str, Search] = {}
         self._clients: dict[tuple[str, ...], Any] = {}
@@ -459,12 +463,12 @@ class Releases:
         series = self.store.get_series(int(release["series_id"])) if release else None
         if not release or not series:
             return
-        root = Path(look.folder)
+        root = Path(local_folder(look.folder, self.folder_map))
         client = "qBittorrent" if release["protocol"] == "torrent" else "SABnzbd"
         if not look.folder or not await asyncio.to_thread(root.exists):
             raise ServiceError(
                 f"Sakurarr cannot open {look.folder or 'the download'}. "
-                f"Give the Sakurarr container the same downloads folder as {client} in Docker, then try again."
+                f"{folder_advice(look.folder, client)} Then try again."
             )
         names = look.files if release["protocol"] == "torrent" else None
         known = await self._know(series)
@@ -742,7 +746,7 @@ class Releases:
             look = await client.look(release["client_id"])
             await client.remove(release["client_id"])
             if look.folder:
-                await asyncio.to_thread(clear_download, Path(look.folder), handled)
+                await asyncio.to_thread(clear_download, Path(local_folder(look.folder, self.folder_map)), handled)
         except (ServiceError, OSError) as exc:
             self.store.add_event(int(release["series_id"]), None, "warning", f"Could not clear {release['title']}: {exc}")
 
@@ -859,12 +863,23 @@ async def test_prowlarr(url: str, key: str) -> str:
     return f"Connected. {'1 indexer has' if count == 1 else f'{count} indexers have'} books or comics."
 
 
-async def test_client(client: QBittorrent | Sabnzbd) -> str:
+def folder_advice(folder: str, client: str) -> str:
+    if folder.startswith("/") or not is_absolute(folder):
+        return f"Give the Sakurarr container the same downloads folder as {client} in Docker."
+    return "Add the folder to the Sakurarr container in Docker, and set SAKURARR_DOWNLOAD_FOLDERS so that it knows this Windows path."
+
+
+async def test_client(client: QBittorrent | Sabnzbd, folder_map: list[tuple[str, str]]) -> str:
     folder = await client.save_folder()
-    if not await asyncio.to_thread(can_open, folder):
+    here = local_folder(folder, folder_map)
+    if not await asyncio.to_thread(can_open, here):
+        if here != folder:
+            raise ServiceError(f"Connected, but Sakurarr cannot open {here}, which stands for {folder}. Check the folder in Docker.")
+        if not folder.startswith("/"):
+            raise ServiceError(f"Connected, but Sakurarr cannot open {folder}. {folder_advice(folder, client.name)}")
         top = "/" + folder.strip("/").split("/")[0]
         raise ServiceError(
             f"Connected, but Sakurarr cannot open {folder}, where {client.name} saves its files. "
             f"Give the Sakurarr container the same {top} folder in Docker."
         )
-    return f"Connected. Sakurarr can open {folder}."
+    return f"Connected. Sakurarr can open {folder}{f', as {here}' if here != folder else ''}."

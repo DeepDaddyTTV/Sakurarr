@@ -163,9 +163,7 @@ class QBittorrent:
         own = str((categories.get(CATEGORY) or {}).get("savePath") or "").rstrip("/\\")
         preferences = read_json(self.name, await self._call("GET", "app/preferences"))
         base = str(preferences.get("save_path") or "").rstrip("/\\")
-        if own.startswith("/") or re.match(r"[A-Za-z]:", own):
-            return own
-        return f"{base}/{own or CATEGORY}"
+        return own if is_absolute(own) else join_folder(base, own or CATEGORY)
 
     async def add(self, release: ReleaseFile, name: str) -> str:
         """Start a torrent and return its id."""
@@ -268,7 +266,7 @@ class Sabnzbd:
             raise ServiceError(f"Remove the * at the end of the folder of the {CATEGORY} category in SABnzbd, so that downloads stay apart.")
         status = (await self._call("fullstatus", skip_dashboard="1")).get("status") or {}
         base, own = str(status.get("completedir") or "").rstrip("/\\"), categories[CATEGORY]
-        return own if own.startswith("/") else f"{base}/{own}" if own else base
+        return own if is_absolute(own) else join_folder(base, own) if own else base
 
     async def add(self, release: ReleaseFile, name: str) -> str:
         """Start a Usenet download and return its id."""
@@ -394,6 +392,36 @@ def read_torrent(content: bytes) -> tuple[dict[bytes, Any], tuple[int, int]]:
     except (ValueError, TypeError) as exc:
         raise ServiceError("The indexer did not send a torrent file. You may have to sign in to it again in Prowlarr.") from exc
     return torrent, span
+
+
+def is_absolute(folder: str) -> bool:
+    """Whether this is a full path, on Linux or on Windows."""
+    return folder.startswith(("/", "\\\\")) or bool(re.match(r"[A-Za-z]:[\\/]?", folder))
+
+
+def join_folder(base: str, name: str) -> str:
+    return f"{base}{'\\' if '\\' in base else '/'}{name}"
+
+
+def read_folder_map(text: str) -> list[tuple[str, str]]:
+    """Read "D:\\Downloads=/downloads", with ; between several of them."""
+    pairs = [item.partition("=") for item in re.split(r"[;\n]", text) if "=" in item]
+    found = [(there.strip().rstrip("/\\"), here.strip().rstrip("/") or "/") for there, _, here in pairs]
+    # The longest one first, so that a folder inside another one wins.
+    return sorted((pair for pair in found if pair[0]), key=lambda pair: -len(pair[0]))
+
+
+def local_folder(folder: str, folder_map: list[tuple[str, str]]) -> str:
+    """Where Sakurarr finds a folder of a download client that calls it by another path."""
+    plain = folder.replace("\\", "/")
+    for there, here in folder_map:
+        start = there.replace("\\", "/")
+        # Windows does not tell capitals apart.
+        is_windows = not start.startswith("/") or start.startswith("//")
+        same = plain[: len(start)].casefold() == start.casefold() if is_windows else plain.startswith(start)
+        if same and plain[len(start) : len(start) + 1] in {"", "/"}:
+            return f"{here.rstrip('/')}{plain[len(start) :].rstrip('/')}" or "/"
+    return folder
 
 
 def can_open(folder: str) -> bool:
