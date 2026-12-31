@@ -28,6 +28,8 @@ If a folder is called `manga`, `manhwa` or `manhua`, **Add new** picks it by its
 | `WORK_DIR` | Where pages are kept while a chapter is put together | `/data/work` |
 | `AUTH_USERNAME`, `AUTH_PASSWORD` | Turn on the [sign-in](sign-in.html). Set both or neither | Off |
 | `SAKURARR_REQUEST_DELAY` | Seconds to wait between requests to a source, 0.2 at the least | `0.8` |
+| `SAKURARR_ATSUMARU_FULL_SPEED` | Atsumaru chapters to download in 24 hours before slowing down | `15` |
+| `SAKURARR_ATSUMARU_GAP_MINUTES` | Minutes between Atsumaru chapters after that. `0` turns the slower pace off | `5` |
 | `SAKURARR_SCHEDULER_INTERVAL_HOURS` | How often Sakurarr looks whether the daily check is due | Every 30 seconds |
 | `CANONICAL_IDENTITIES_FILE` | Where the [canonical names](canonical-names.html) file is | `/data/canonical-identities.json` |
 | `TZ` | Time zone of the container. The daily check always uses Eastern time | The image's own |
