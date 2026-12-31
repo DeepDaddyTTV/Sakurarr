@@ -194,3 +194,53 @@ def test_series_page_says_which_chapters_wait(library) -> None:  # noqa: F811
     assert texts[:15] == ["Next try in 30 minutes"] * 15
     assert texts[15:] == ["Starts in 45 minutes", "Starts in 60 minutes"]
     assert request("GET", f"/api/series/{spaced}/waits").json() == {"sites": [], "chapters": {}}
+
+
+def test_queueing_several_times_gives_no_extra_turns(library, monkeypatch, clock) -> None:  # noqa: F811
+    asked = serve(monkeypatch, clock, [])
+    other = "https://weebcentral.com/chapters/{}"
+    often, once = add_queue("A", 4, other), add_queue("B", 4, other)
+
+    async def run() -> None:
+        await asyncio.gather(*(main.downloader.download_pending(item) for item in (often, often, often, once)))
+
+    asyncio.run(run())
+    assert [url.split("/")[-1][0] for url, _ in asked] == list("ABABABAB")
+
+
+def test_chapter_retried_while_its_queue_runs_is_downloaded(library, monkeypatch, clock) -> None:  # noqa: F811
+    series_id = add_queue("A", 2, "https://weebcentral.com/chapters/{}")
+    asked: list[str] = []
+
+    async def pages(url: str, request_delay: float = 0) -> list[dict[str, object]]:
+        asked.append(url[-2:])
+        if asked == ["A2"]:
+            raise ValueError("broken")
+        if asked == ["A2", "A1"]:
+            [failed] = [item for item in main.store.list_chapters(series_id) if item["status"] == "failed"]
+            main.store.mark_chapter_pending(failed["id"])
+            await main.downloader.download_pending(series_id)
+        return [{"url": url}]
+
+    monkeypatch.setattr(scraper, "discover_page_images", pages)
+    asyncio.run(main.downloader.download_pending(series_id))
+    assert asked == ["A2", "A1", "A2"]
+    assert statuses(series_id) == ["downloaded"] * 2
+
+
+def test_new_request_starts_at_once_while_the_queue_waits(library, monkeypatch, clock) -> None:  # noqa: F811
+    asked = serve(monkeypatch, clock, [refusal("3600")])
+    series_id = add_queue("A", 1)
+
+    async def run() -> None:
+        first = asyncio.ensure_future(main.downloader.download_pending(series_id))
+        while not clock.naps:
+            await asyncio.sleep(0)
+        main.store.upsert_chapters(series_id, [chapter(9, url="https://weebcentral.com/chapters/9")], "pending")
+        await main.downloader.download_pending(series_id)
+        await first
+
+    asyncio.run(run())
+    assert statuses(series_id) == ["downloaded"] * 2
+    assert asked[1][0].endswith("/9")
+    assert not main.downloader._running_queues

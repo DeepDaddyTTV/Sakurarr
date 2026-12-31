@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.17.1
+
+### Fixed
+
+- Every series with queued chapters gets equal turns again. Before, each press of a download button gave that series one more place in line, so a series queued in several steps held up the others.
+
 ## 2.17.0
 
 ### Added

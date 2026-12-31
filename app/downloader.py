@@ -106,6 +106,9 @@ class MangaDownloader:
         self.site_limits = SiteLimits()
         # Series whose queue is waiting for a site to allow requests again.
         self._waiting_series: set[int] = set()
+        # The one queue that takes turns for each series, and series asked for again meanwhile.
+        self._running_queues: dict[tuple[int, int], object] = {}
+        self._asked_again: set[int] = set()
         self._bulk_downloads: dict[int, BulkDownload] = {}
         self._cancelled_series: set[int] = set()
         # Old files last shown to the person, by series: only these may be deleted.
@@ -552,8 +555,25 @@ class MangaDownloader:
         return deleted
 
     async def download_pending(self, series_id: int) -> None:
-        """Download a series' queue, taking turns with other series after each chapter."""
+        """Download a series' queue, taking turns with other series after each chapter.
+
+        Each series has one queue, so asking again does not give it more turns than others.
+        """
         generation = self._library_generation
+        key = (series_id, generation)
+        if key in self._running_queues:
+            self._asked_again.add(series_id)
+            return
+        queue = self._running_queues[key] = object()
+        try:
+            await self._run_queue(series_id, generation, queue)
+        finally:
+            # While it waited for a site, a newer request may have taken its place.
+            if self._running_queues.get(key) is queue:
+                del self._running_queues[key]
+
+    async def _run_queue(self, series_id: int, generation: int, queue: object) -> None:
+        key = (series_id, generation)
         attempted: set[int] = set()
         listing: list[dict[str, object]] | None = None
         while True:
@@ -563,6 +583,10 @@ class MangaDownloader:
                 series = self.store.get_series(series_id)
                 if not series:
                     return
+                if series_id in self._asked_again:
+                    self._asked_again.discard(series_id)
+                    attempted.clear()
+                    listing = None
                 waiting = [
                     item for item in self.store.pending_chapters(series_id)
                     if int(item["id"]) not in attempted
@@ -607,10 +631,16 @@ class MangaDownloader:
             if series_id in self._waiting_series:
                 return
             self._waiting_series.add(series_id)
+            # A new request may start at once, for example from a site that is not paused.
+            del self._running_queues[key]
             try:
                 await asyncio.sleep(min(*waits.values(), QUEUE_WAIT_SECONDS))
             finally:
                 self._waiting_series.discard(series_id)
+            if key in self._running_queues:
+                self._asked_again.add(series_id)
+                return
+            self._running_queues[key] = queue
             # Chapters queued again meanwhile rely on this queue to pick them up.
             attempted.clear()
 
