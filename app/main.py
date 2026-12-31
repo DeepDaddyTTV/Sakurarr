@@ -150,7 +150,11 @@ downloader = MangaDownloader(
     work_dir=WORK_DIR,
     request_delay=REQUEST_DELAY,
 )
-downloader.site_limits = SiteLimits({"atsu.moe": (ATSUMARU_FULL_SPEED, ATSUMARU_GAP_MINUTES * 60)})
+downloader.site_limits = SiteLimits(
+    {"atsu.moe": (ATSUMARU_FULL_SPEED, ATSUMARU_GAP_MINUTES * 60)},
+    saved=store.get_setting("site_waits"),
+    save=lambda waits: store.set_setting("site_waits", waits),
+)
 
 source_compare = SourceCompare()
 
@@ -1518,6 +1522,31 @@ async def list_chapters(series_id: int) -> dict[str, Any]:
     return {"chapters": [decorate_chapter(chapter) for chapter in store.list_chapters(series_id)]}
 
 
+@app.get("/api/series/{series_id}/waits")
+async def get_series_waits(series_id: int) -> dict[str, Any]:
+    """Which queued chapters of a series wait because of their site, and for how long."""
+    if not store.get_series(series_id):
+        raise HTTPException(status_code=404, detail="Series not found.")
+    # Other series take turns on the same sites, so their chapters count as well.
+    queued = store.list_queue_items(("pending",))
+    own = {int(chapter["id"]) for chapter in queued if int(chapter["series_id"]) == series_id}
+    paused = downloader.site_limits.paused()
+    chapters = {}
+    sites = []
+    for (site, from_bulk), times in queue_times(queued).items():
+        waits = {chapter_id: seconds for chapter_id, seconds in times.items() if chapter_id in own}
+        if not any(waits.values()):
+            continue
+        sites.append(describe_wait(site, from_bulk, waits))
+        for chapter_id, seconds in waits.items():
+            if seconds:
+                # Only the chapters that go first find out whether the site answers again.
+                is_try = site in paused and seconds <= paused[site] + 1
+                text = f"{'Next try' if is_try else 'Starts'} in {plain_duration(seconds)}"
+                chapters[chapter_id] = {"text": text, "paused": site in paused}
+    return {"sites": sites, "chapters": chapters}
+
+
 @app.post("/api/series/{series_id}/check")
 async def check_series(series_id: int) -> dict[str, bool]:
     series = store.get_series(series_id)
@@ -1746,27 +1775,38 @@ async def get_queue(limit: int = 120, hide_nsfw: bool = False) -> dict[str, Any]
     }
 
 
-def plan_queue(chapters: list[dict[str, Any]]) -> tuple[dict[int, str], list[dict[str, Any]]]:
-    """How long queued chapters wait because of their site, and a summary of each such site."""
+def queue_times(chapters: list[dict[str, Any]]) -> dict[tuple[str, bool], dict[int, float]]:
+    """Seconds until each queued chapter may start, by site and whether it is a bulk source."""
     by_site: dict[tuple[str, bool], list[int]] = {}
     for chapter in chapters:
         by_site.setdefault(downloader.download_site(chapter), []).append(int(chapter["id"]))
-    paused = downloader.site_limits.paused()
+    return {
+        (site, from_bulk): dict(zip(ids, downloader.site_limits.start_times(site, len(ids), bulk=from_bulk)))
+        for (site, from_bulk), ids in by_site.items()
+    }
+
+
+def describe_wait(site: str, from_bulk: bool, waits: dict[int, float]) -> dict[str, Any]:
+    later = [seconds for seconds in waits.values() if seconds]
+    return {
+        "site": site,
+        "bulk": from_bulk,
+        "paused": site in downloader.site_limits.paused(),
+        "refusals": downloader.site_limits.refusals(site),
+        "count": len(waits),
+        "next": plain_duration(later[0]),
+        "last": plain_duration(later[-1]),
+    }
+
+
+def plan_queue(chapters: list[dict[str, Any]]) -> tuple[dict[int, str], list[dict[str, Any]]]:
+    """How long queued chapters wait because of their site, and a summary of each such site."""
     waits: dict[int, str] = {}
     sites = []
-    for (site, from_bulk), ids in by_site.items():
-        times = downloader.site_limits.start_times(site, len(ids), bulk=from_bulk)
-        waits.update((chapter_id, f"In {plain_duration(seconds)}") for chapter_id, seconds in zip(ids, times) if seconds)
-        later = [seconds for seconds in times if seconds]
-        if later:
-            sites.append({
-                "site": site,
-                "bulk": from_bulk,
-                "paused": site in paused,
-                "count": len(ids),
-                "next": plain_duration(later[0]),
-                "last": plain_duration(later[-1]),
-            })
+    for (site, from_bulk), times in queue_times(chapters).items():
+        waits.update((chapter_id, f"In {plain_duration(seconds)}") for chapter_id, seconds in times.items() if seconds)
+        if any(times.values()):
+            sites.append(describe_wait(site, from_bulk, times))
     return waits, sites
 
 

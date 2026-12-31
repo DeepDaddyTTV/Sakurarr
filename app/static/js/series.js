@@ -9,6 +9,8 @@ import { currentParameter, isSplit, refresh, render } from "./main.js";
 const GROUP_SIZE = 50;
 
 let chapters = [];
+const NO_WAITS = { sites: [], chapters: {} };
+let waits = NO_WAITS;
 let loadedFor = 0;
 let revision = "";
 let openGroups = null;
@@ -22,7 +24,7 @@ export const seriesPage = {
   async load() {
     const series = current();
     if (!series) return;
-    if (loadedFor === series.id && revision === series.chapters_revision) return;
+    if (loadedFor === series.id && revision === series.chapters_revision) return loadWaits(series);
     const { chapters: latest } = await get(`/api/series/${series.id}/chapters`);
     // The person may have opened another series while this one was loading.
     if (current()?.id !== series.id) return;
@@ -30,6 +32,7 @@ export const seriesPage = {
     chapters = latest;
     loadedFor = series.id;
     revision = series.chapters_revision;
+    await loadWaits(series);
   },
   // On the side of an iPhone Duo, with the way back first.
   rail(short) {
@@ -57,7 +60,7 @@ export const seriesPage = {
   body() {
     const series = current();
     if (!series) return `<div class="bd">${empty("Series not found", "It may have been deleted.", '<a class="btn p" href="#/">Back to the library</a>')}</div>`;
-    return `${hero(series)}<div class="bd">${problem(series)}${looseFiles(series)}${chapterGroups(series)}</div>`;
+    return `${hero(series)}<div class="bd">${problem(series)}${loadedFor === series.id ? waits.sites.map(waitNote).join("") : ""}${looseFiles(series)}${chapterGroups(series)}</div>`;
   },
 };
 
@@ -119,6 +122,21 @@ function readerLinks(series) {
 function problem(series) {
   if (!series.last_error) return "";
   return `<div class="alert">${icon("warn")}<div><strong>The last check failed</strong><p>${esc(series.last_error)}</p></div><button class="btn" type="button" data-click="series-edit">Change source</button></div>`;
+}
+
+async function loadWaits(series) {
+  const latest = chapters.some((chapter) => chapter.status === "pending") ? await get(`/api/series/${series.id}/waits`) : NO_WAITS;
+  if (loadedFor === series.id) waits = latest;
+}
+
+function waitNote({ site, bulk, paused, refusals, count, next, last }) {
+  const name = esc(siteName(`https://${site}`) || site);
+  const waiting = `${plural(count, "chapter")} ${count === 1 ? "is" : "are"} waiting.`;
+  const reason = refusals > 1 ? `The site refused ${refusals} times in a row, so the waits get longer.` : "The site refused too many requests.";
+  const text = paused
+    ? `${reason} ${waiting} Next try in ${next}.`
+    : `${waiting} ${count === 1 ? "It starts" : "The next one starts"} in ${next}${next === last ? "" : `, and the last in about ${last}`}.`;
+  return `<div class="alert note" data-key="wait-${esc(site)}-${bulk}">${icon("history", { size: 20 })}<div><strong>${name} downloads are ${paused ? "paused" : "spaced out"}</strong><p>${text}</p></div><a class="btn" href="#/queue">Open queue</a></div>`;
 }
 
 function looseFiles(series) {
@@ -203,6 +221,7 @@ function chapterRow(series, chapter) {
   const hasFile = chapter.status === "downloaded";
   const label = hasFile ? `<a href="/api/chapters/${chapter.id}/file" title="Save the CBZ file">${esc(name)}</a>` : esc(name);
   const isLocal = chapter.source_url.startsWith("local://");
+  const wait = chapter.status === "pending" ? waits.chapters[chapter.id] : null;
   const button = (action, iconName, text) =>
     `<button class="ib" type="button" data-click="${action}" ${id} title="${text}" aria-label="${text}: ${esc(name)}">${icon(iconName, { size: 17 })}</button>`;
   let action = "";
@@ -212,11 +231,11 @@ function chapterRow(series, chapter) {
   return `
     <tr data-key="${chapter.id}" class="${chapter.monitored || hasFile ? "" : "off"}">
       <td>${monitorButton("chapter-monitor", chapter.monitored, name.toLowerCase(), id)}</td>
-      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why${chapter.error.startsWith("Not in the folder") ? " calm" : ""}">${esc(chapter.error)}</span>` : ""}</th>
+      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why${chapter.error.startsWith("Not in the folder") ? " calm" : ""}">${esc(chapter.error)}</span>` : ""}${wait ? `<span class="why calm">${esc(wait.text)}</span>` : ""}</th>
       <td class="wide n">${hasFile ? esc(shortDate(chapter.downloaded_at)) : ""}</td>
       <td class="wide n">${hasFile && chapter.page_count ? chapter.page_count : ""}</td>
       <td class="wide n">${hasFile ? fileSize(chapter.file_size_bytes) : ""}</td>
-      <td>${chapterStatus(chapter)}</td>
+      <td>${wait?.paused ? pill("Paused", "amber") : chapterStatus(chapter)}</td>
       <td class="act">${action}</td>
     </tr>`;
 }

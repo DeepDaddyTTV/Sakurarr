@@ -6,7 +6,7 @@ from email.utils import format_datetime
 
 import httpx
 import pytest
-from test_reliability import add_series, chapter, library  # noqa: F401 - library is a fixture
+from test_reliability import add_series, chapter, library, request  # noqa: F401 - library is a fixture
 
 from app import downloader, health, main, scraper, site_limits
 
@@ -160,3 +160,37 @@ def test_paused_site_is_shown_as_a_problem() -> None:
     [found] = health.site_problems({"atsu.moe": 1800})
     assert found["title"] == "Downloads from atsu.moe are paused"
     assert "30 minutes" in found["detail"]
+
+
+def test_restart_keeps_the_pause_and_the_count(clock) -> None:  # noqa: F811
+    saved: list[str] = []
+    before = site_limits.SiteLimits({"atsu.moe": (2, 240)}, save=saved.append)
+    before.chapter_started("atsu.moe")
+    before.chapter_started("atsu.moe")
+    before.refused("atsu.moe", None)
+    clock.now += 60
+    after = site_limits.SiteLimits({"atsu.moe": (2, 240)}, saved=saved[-1])
+    # Real time barely passed, so the pause is as long as when it was saved.
+    assert after.paused()["atsu.moe"] == pytest.approx(900, abs=5)
+    assert after.refused("atsu.moe", None) == 1800
+    after.answered("atsu.moe")
+    assert after.wait_for("atsu.moe") == pytest.approx(240, abs=5)
+
+
+@pytest.mark.parametrize("saved", ["", "{", "[]", '{"paused_until": {"a": "x"}, "refusals": {}, "started": {}}'])
+def test_unreadable_saved_waits_are_ignored(saved: str) -> None:
+    assert site_limits.SiteLimits(saved=saved).paused() == {}
+
+
+def test_series_page_says_which_chapters_wait(library) -> None:  # noqa: F811
+    paused, spaced = add_queue("A", 17), add_queue("B", 1, "https://weebcentral.com/chapters/{}")
+    limits = main.downloader.site_limits
+    limits.refused("atsu.moe", None)
+    limits.refused("atsu.moe", None)
+    answer = request("GET", f"/api/series/{paused}/waits").json()
+    [site] = answer["sites"]
+    assert (site["paused"], site["refusals"], site["count"], site["next"]) == (True, 2, 17, "30 minutes")
+    texts = [item["text"] for item in answer["chapters"].values()]
+    assert texts[:15] == ["Next try in 30 minutes"] * 15
+    assert texts[15:] == ["Starts in 45 minutes", "Starts in 60 minutes"]
+    assert request("GET", f"/api/series/{spaced}/waits").json() == {"sites": [], "chapters": {}}
