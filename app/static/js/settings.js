@@ -4,6 +4,7 @@ import { busy, confirmAction, dateTime, esc, field, get, icon, notify, on, openD
 import { namingField, namingPreview } from "./editor.js";
 import { setLibraryView } from "./library.js";
 import { seriesLink } from "./shared.js";
+import { serviceFields, serviceValues, showSavedServices } from "./services.js";
 import { refresh, render } from "./main.js";
 
 const section = (title, text, body) => `<section class="cd pad"><h2 class="h">${title}</h2>${text ? `<p class="sub">${text}</p>` : ""}${body}</section>`;
@@ -60,6 +61,7 @@ export const settingsPage = {
       ${section("Downloads", "", `<label class="ckb"><input type="checkbox" name="rate_limited_downloads" data-change="toggle-pace" ${saved.rate_limited_downloads === "yes" ? "checked" : ""} />Rate-limited downloads</label>
         <p class="sub">Some sites block you for a while when you download too many chapters at once. With this on, Sakurarr spaces out large requests to help prevent that. They take longer, but a few new chapters at a time still download right away.</p>
         <div class="two">${field("Time between chapters", `<select name="download_gap_minutes" data-change="pace-hint" ${saved.rate_limited_downloads === "yes" ? "" : "disabled"}>${options(GAP_CHOICES, saved.download_gap_minutes)}</select>`, `<span data-pace-hint>${paceHint(saved.rate_limited_downloads === "yes", saved.download_gap_minutes)}</span>`)}</div>`)}
+      ${section("Torrents and Usenet", "Prowlarr finds the releases. qBittorrent and SABnzbd download them. Leave an address empty to go without it.", serviceFields())}
       ${section("Connect", "Adds a “Read in” button to every series.", `<div class="two">
         ${field("Kavita address", `<input name="kavita_url" type="url" maxlength="600" value="${esc(saved.kavita_url)}" placeholder="https://" />`)}
         ${field("Komga address", `<input name="komga_url" type="url" maxlength="600" value="${esc(saved.komga_url)}" placeholder="https://" />`)}</div>
@@ -104,8 +106,10 @@ on("submit", {
         show_found_count: values.show_found_count.checked ? "yes" : "no",
         rate_limited_downloads: values.rate_limited_downloads.checked ? "yes" : "no",
         download_gap_minutes: values.download_gap_minutes.value,
+        ...serviceValues(form),
       }),
     );
+    showSavedServices(form);
     notify("Settings saved.", "success");
   },
 });

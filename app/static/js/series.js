@@ -2,8 +2,9 @@
 
 import { coverFor } from "./art.js";
 import { busy, empty, esc, fileSize, get, icon, linkButton, notify, on, openDialog, options, pill, plural, post, shortDate, state, toolButton, webLink } from "./core.js";
-import { chapterName, chapterStatus, chapterSubtitle, countLabel, deleteSeries, downloadMissing, findSeries, monitorButton, progressColor, publicationLabel, setMonitored, siteName, typeLabel } from "./shared.js";
+import { chapterName, chapterStatus, chapterSubtitle, countLabel, deleteSeries, downloadMissing, findSeries, isInRelease, monitorButton, progressColor, publicationLabel, setMonitored, siteName, typeLabel } from "./shared.js";
 import { openEditor } from "./editor.js";
+import { openReleases } from "./releases.js";
 import { currentParameter, isSplit, refresh, render } from "./main.js";
 
 const GROUP_SIZE = 50;
@@ -40,7 +41,7 @@ export const seriesPage = {
     const back = isSplit() ? "" : linkButton("#/", "back", "Back to Series");
     if (!series) return { main: back, more: "" };
     const actions = scanButton(series) + missingButton(series) + toolButton("series-edit", "edit", "Edit");
-    const more = `${toolButton("series-files", "file", "Files")}${linkButton(`#/history/${series.id}`, "history", "History")}${toolButton("series-delete", "trash", "Delete")}`;
+    const more = `${toolButton("series-releases", "search", "Search releases")}${toolButton("series-files", "file", "Files")}${linkButton(`#/history/${series.id}`, "history", "History")}${toolButton("series-delete", "trash", "Delete")}`;
     return short ? { main: back, more: actions + more } : { main: back + actions, more };
   },
   toolbar() {
@@ -49,6 +50,7 @@ export const seriesPage = {
     return `
       ${scanButton(series)}
       ${missingButton(series)}
+      ${toolButton("series-releases", "search", "Search releases")}
       <i></i>
       ${toolButton("series-files", "file", "Files", "", "wide")}
       <a class="b wide" href="#/history/${series.id}">${icon("history")}<span>History</span></a>
@@ -185,12 +187,14 @@ function chapterGroups(series) {
   return groups.map((group) => groupSection(series, group)).join("");
 }
 
+const isMissing = (chapter) => chapter.monitored && ["failed", "skipped"].includes(chapter.status) && !isInRelease(chapter);
+
 function groupSection(series, group) {
   const isOpen = openGroups.has(group.key);
   const have = group.chapters.filter((chapter) => chapter.status === "downloaded").length;
   const wanted = group.chapters.filter((chapter) => chapter.status === "downloaded" || chapter.monitored).length;
-  const queued = group.chapters.some((chapter) => ["pending", "downloading"].includes(chapter.status));
-  const missing = group.chapters.filter((chapter) => chapter.monitored && ["failed", "skipped"].includes(chapter.status)).length;
+  const queued = group.chapters.some((chapter) => ["pending", "downloading"].includes(chapter.status) || isInRelease(chapter));
+  const missing = group.chapters.filter(isMissing).length;
   const monitored = group.chapters.every((chapter) => chapter.monitored);
   const color = !wanted ? "mute" : queued ? "purple" : have >= wanted ? (series.publication_status === "ended" ? "green" : "blue") : series.enabled ? "red" : "amber";
   const size = fileSize(group.chapters.reduce((sum, chapter) => sum + Number(chapter.file_size_bytes || 0), 0));
@@ -216,9 +220,11 @@ function chapterTable(series, group) {
 
 function chapterRow(series, chapter) {
   const name = chapterName(chapter);
-  const subtitle = chapterSubtitle(series.title, chapter);
-  const id = `data-id="${chapter.id}"`;
   const hasFile = chapter.status === "downloaded";
+  const volume = hasFile && chapter.volume ? `${chapter.whole_volume ? "Inside" : "From"} volume ${chapter.volume}` : "";
+  const ownTitle = chapterSubtitle(series.title, chapter);
+  const subtitle = ownTitle && volume ? `${ownTitle}, ${volume[0].toLowerCase()}${volume.slice(1)}` : ownTitle || volume;
+  const id = `data-id="${chapter.id}"`;
   const label = hasFile ? `<a href="/api/chapters/${chapter.id}/file" title="Save the CBZ file">${esc(name)}</a>` : esc(name);
   const isLocal = chapter.source_url.startsWith("local://");
   const wait = chapter.status === "pending" ? waits.chapters[chapter.id] : null;
@@ -231,10 +237,10 @@ function chapterRow(series, chapter) {
   return `
     <tr data-key="${chapter.id}" class="${chapter.monitored || hasFile ? "" : "off"}">
       <td>${monitorButton("chapter-monitor", chapter.monitored, name.toLowerCase(), id)}</td>
-      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why${chapter.error.startsWith("Not in the folder") ? " calm" : ""}">${esc(chapter.error)}</span>` : ""}${wait ? `<span class="why calm">${esc(wait.text)}</span>` : ""}</th>
+      <th scope="row">${label}${subtitle ? `<span class="more">${esc(subtitle)}</span>` : ""}${chapter.error ? `<span class="why${chapter.error.startsWith("Not in the folder") || isInRelease(chapter) ? " calm" : ""}">${esc(chapter.error)}</span>` : ""}${wait ? `<span class="why calm">${esc(wait.text)}</span>` : ""}</th>
       <td class="wide n">${hasFile ? esc(shortDate(chapter.downloaded_at)) : ""}</td>
       <td class="wide n">${hasFile && chapter.page_count ? chapter.page_count : ""}</td>
-      <td class="wide n">${hasFile ? fileSize(chapter.file_size_bytes) : ""}</td>
+      <td class="wide n">${hasFile && !chapter.whole_volume ? fileSize(chapter.file_size_bytes) : ""}</td>
       <td>${wait?.paused ? pill("Paused", "amber") : chapterStatus(chapter)}</td>
       <td class="act">${action}</td>
     </tr>`;
@@ -248,7 +254,15 @@ async function monitorChapters(ids, monitored) {
 }
 
 function openFiles(series) {
-  const files = chapters.filter((chapter) => chapter.status === "downloaded" && chapter.cbz_path);
+  const byPath = new Map();
+  for (const chapter of chapters) {
+    if (chapter.status !== "downloaded" || !chapter.cbz_path) continue;
+    // A whole volume is one file, whose size is shared out between its chapters.
+    const earlier = chapter.whole_volume ? byPath.get(chapter.cbz_path) : null;
+    if (earlier) earlier.file_size_bytes += chapter.file_size_bytes;
+    else byPath.set(chapter.whole_volume ? chapter.cbz_path : chapter.id, { ...chapter });
+  }
+  const files = [...byPath.values()];
   const rows = files
     .map(
       (chapter) => `<tr><th scope="row"><a href="/api/chapters/${chapter.id}/file">${esc(chapter.cbz_path.split(/[\\/]/).pop())}</a></th><td class="n wide">${chapter.page_count || ""}</td><td class="n">${fileSize(chapter.file_size_bytes) || '<span class="bad">Not found</span>'}</td></tr>`,
@@ -370,6 +384,7 @@ on("click", {
   },
   "files-match": (button) => busy(button, () => openMatchFiles(current())),
   "series-files": () => openFiles(current()),
+  "series-releases": () => openReleases(current()),
   "series-edit": () => openEditor(current()),
   "series-delete": async () => {
     if (!(await deleteSeries([current()]))) return;
@@ -392,7 +407,7 @@ on("click", {
   },
   "group-download": async (element) => {
     const ids = groupOf(element)
-      .chapters.filter((chapter) => chapter.monitored && ["failed", "skipped"].includes(chapter.status))
+      .chapters.filter(isMissing)
       .map((chapter) => chapter.id);
     const { queued } = await post("/api/chapters/queue", { chapter_ids: ids });
     notify(`Queued ${plural(queued, "chapter")}.`, "success");

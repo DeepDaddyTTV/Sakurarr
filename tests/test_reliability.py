@@ -12,6 +12,7 @@ import pytest
 from app import main, scraper
 from app import store as store_module
 from app.downloader import MangaDownloader, source_chapter_set_conflicts
+from app.releases import Releases
 from app.store import Store
 
 JPEG = b"\xff\xd8\xff\xe0"
@@ -27,6 +28,16 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setattr(main, "store", database)
     monkeypatch.setattr(main, "downloader", downloader)
+    monkeypatch.setattr(
+        main,
+        "releases",
+        Releases(
+            database,
+            downloader,
+            run_in_background=main.run_in_background,
+            schedule_download=lambda series_id: main.schedule_download(series_id),
+        ),
+    )
     monkeypatch.setattr(main, "LIBRARY_ROOTS", [root])
     monkeypatch.setattr(main, "DATA_DIR", tmp_path / "data")
 
