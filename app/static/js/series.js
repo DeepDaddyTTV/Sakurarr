@@ -48,9 +48,9 @@ export const seriesPage = {
     const series = current();
     if (!series) return "";
     return `
-      ${scanButton(series)}
-      ${missingButton(series)}
-      ${toolButton("series-releases", "search", "Search releases")}
+      ${brief(scanButton(series), "", "Refresh", " & scan")}
+      ${brief(missingButton(series), "Download ", "missing")}
+      ${brief(toolButton("series-releases", "search", "Search releases"), "Search ", "releases")}
       <i></i>
       ${toolButton("series-files", "file", "Files", "", "wide")}
       <a class="b wide" href="#/history/${series.id}">${icon("history")}<span>History</span></a>
@@ -65,6 +65,10 @@ export const seriesPage = {
     return `${hero(series)}<div class="bd">${problem(series)}${loadedFor === series.id ? waits.sites.map(waitNote).join("") : ""}${looseFiles(series)}${chapterGroups(series)}</div>`;
   },
 };
+
+// Five full labels do not fit beside each other on a phone, so it shows one word of each.
+const brief = (button, before, word, after = "") =>
+  button.replace(`<span>${esc(before + word + after)}</span>`, `<span class="cap">${before && `<span class="wide">${before}</span>`}${word}${after && `<span class="wide">${esc(after)}</span>`}</span>`);
 
 const needsSource = (series) => (series.local_only ? 'disabled title="Add a source in Edit first"' : "");
 const scanButton = (series) => toolButton("series-scan", "refresh", "Refresh & scan", scanning.has(series.id) ? "disabled" : needsSource(series));

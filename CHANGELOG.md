@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.18.2
+
+### Fixed
+
+- The buttons above a series no longer overlap on a phone.
+
 ## 2.18.1
 
 ### Changed
