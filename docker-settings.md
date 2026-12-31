@@ -32,6 +32,7 @@ To use [torrents and Usenet](releases.html), add the downloads folder under `vol
 | `SAKURARR_REQUEST_DELAY` | Seconds to wait between requests to a source, 0.2 at the least | `0.8` |
 | `SAKURARR_ATSUMARU_FULL_SPEED` | Atsumaru chapters to download in 24 hours before slowing down | `15` |
 | `SAKURARR_ATSUMARU_GAP_MINUTES` | Minutes between Atsumaru chapters after that. `0` turns the slower pace off | `15` |
+| `SAKURARR_DOWNLOAD_FOLDERS` | Where Sakurarr finds the downloads of [qBittorrent and SABnzbd](releases.html#when-they-run-on-windows) that use other paths | Same paths |
 | `SAKURARR_SCHEDULER_INTERVAL_HOURS` | How often Sakurarr looks whether the daily check is due | Every 30 seconds |
 | `CANONICAL_IDENTITIES_FILE` | Where the [canonical names](canonical-names.html) file is | `/data/canonical-identities.json` |
 | `TZ` | Time zone of the container. The daily check always uses Eastern time | The image's own |

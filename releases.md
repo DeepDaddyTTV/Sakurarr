@@ -16,6 +16,19 @@ Sakurarr reads finished downloads itself, so it needs the folder they are saved 
 
 Change `/srv/downloads` to the folder on your server, then run `docker compose up -d`.
 
+### When they run on Windows
+
+qBittorrent and SABnzbd that run on Windows, outside Docker, use paths such as `D:\Downloads`. Tell Sakurarr which of its own folders that is:
+
+```yaml
+    volumes:
+      - "D:/Downloads:/downloads"
+    environment:
+      SAKURARR_DOWNLOAD_FOLDERS: 'D:\Downloads=/downloads'
+```
+
+Put a semicolon between several folders. This also works when a client in another container uses a different path.
+
 ## Connect the services
 
 1. In SABnzbd, open **Config**, **Categories** and add a category called `sakurarr`. In qBittorrent it is created for you.
