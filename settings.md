@@ -36,6 +36,13 @@ Sakurarr looks through your library folders for files you add, rename or remove 
 
 It makes a block less likely, but cannot rule one out. If a site still refuses, Sakurarr [pauses it](troubleshooting.html#downloads-from-a-site-are-paused).
 
+## Torrents and Usenet
+
+Connects Prowlarr, qBittorrent and SABnzbd. See [Torrents and Usenet](releases.html).
+
+- **Test all:** tries each connection with what is in the form, before you save it.
+- **After importing a torrent:** keep it, so it goes on seeding, or remove it and its files.
+
 ## Connect
 
 Enter the address of Kavita or Komga to get a **Read in** button on every series page. `{series}` in the address becomes the title, so a search link works well:

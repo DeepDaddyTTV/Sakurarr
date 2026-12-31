@@ -1,7 +1,7 @@
 ---
 description: Save the library, restore it, and move it to another computer.
 ---
-A backup is one file with your series, chapter list, history and settings. It does not hold the CBZ files, so back up your library folders separately.
+A backup is one file with your series, chapter list, history and settings. It does not hold the CBZ files, so back up your library folders separately. Passwords and API keys for [torrents and Usenet](releases.html) are left out too. A restore keeps the ones you have.
 
 ## Save a backup
 

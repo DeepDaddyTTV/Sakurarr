@@ -52,6 +52,17 @@ curl -u your-name http://localhost:18080/api/wanted
 
 Add `hide_nsfw=true` to `wanted`, `queue`, `events` or `status` to leave out NSFW series.
 
+## Torrents and Usenet
+
+| Request | What it does |
+| --- | --- |
+| `POST /api/series/{id}/releases/search` | Search Prowlarr, with `{"query": "…"}` |
+| `POST /api/series/{id}/releases/files` | List the files of a torrent, with `{"search_id": "…", "index": 0}` |
+| `POST /api/series/{id}/releases` | Download a release, with `{"search_id": "…", "index": 0, "fill_rest": true}` |
+| `GET /api/releases/{id}/files` | The files of a download that waits for you |
+| `POST /api/releases/{id}/retry` | Try a failed download again |
+| `DELETE /api/releases/{id}` | Discard a download and its files |
+
 ## Search and settings
 
 | Request | What it does |

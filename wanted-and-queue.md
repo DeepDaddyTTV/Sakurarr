@@ -24,6 +24,8 @@ The cross removes a chapter from the queue, even while it is downloading. It sta
 
 When a site is spaced out or paused, a note at the top says why, and each of its chapters shows when it starts.
 
+[Torrents and Usenet downloads](releases.html) are in the queue as well. **Needs you** means that you have to choose which chapters a file holds. **Failed** says why, with a button to try again.
+
 ## History
 
 **History** lists downloads and problems, newest first. The filter shows **Main events**, **Downloads**, **Problems** or **Everything**. **History** on a series page shows only that series.

@@ -18,6 +18,8 @@ These are set in `compose.yaml`. Run `docker compose up -d` after a change.
 
 If a folder is called `manga`, `manhwa` or `manhua`, **Add new** picks it by itself for that type.
 
+To use [torrents and Usenet](releases.html), add the downloads folder under `volumes` too, but not to `LIBRARY_DIRS`.
+
 ## Environment variables
 
 | Name | What it does | Default |

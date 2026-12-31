@@ -12,6 +12,7 @@
     - { id: monitoring, title: Monitoring, icon: bookmark, text: Choose what downloads by itself. }
     - { id: wanted-and-queue, title: "Wanted, queue and history", icon: warn, text: "See what is missing, waiting and done." }
     - { id: sources, title: Sources, icon: globe, text: The 36 sites Sakurarr can read. }
+    - { id: releases, title: Torrents and Usenet, icon: download, text: "Find releases through Prowlarr." }
     - { id: phones, title: Phones, icon: phone, text: "Home Screen app and iPhone Duo." }
 - group: Settings
   pages:
