@@ -649,14 +649,16 @@ class Releases:
                 raise
             return target, temporary, size, len(images)
 
-        target, temporary, size, count = await asyncio.to_thread(package)
-        # Nothing may be awaited from here on, so a delete or a download cannot slip in between.
-        current = self._still_wanted(release_id, int(series["id"]), key)
-        if not current or current["id"] != chapter["id"]:
-            temporary.unlink(missing_ok=True)
-            return False
-        temporary.replace(target)
-        return bool(self.store.link_files(int(series["id"]), [{**link_to(target, size, count, current), "volume": volume or None}]))
+        # Downloads choose their file names under the same lock.
+        async with self.downloader.save_lock:
+            target, temporary, size, count = await asyncio.to_thread(package)
+            # Nothing may be awaited from here on, so a delete or a download cannot slip in between.
+            current = self._still_wanted(release_id, int(series["id"]), key)
+            if not current or current["id"] != chapter["id"]:
+                temporary.unlink(missing_ok=True)
+                return False
+            temporary.replace(target)
+            return bool(self.store.link_files(int(series["id"]), [{**link_to(target, size, count, current), "volume": volume or None}]))
 
     async def _import_whole(self, release_id: int, series_id: int, plan: FilePlan) -> set[str]:
         """Put a file that cannot be split in the series folder, for all of its chapters."""
@@ -666,15 +668,16 @@ class Releases:
         if not any(self._still_wanted(release_id, series_id, key) for key in plan.chapters):
             return set()
         label = f"v{int(plan.volume):02d}" if plan.volume else f"{plan.chapters[0]}-{plan.chapters[-1]}"
-        target, size = await self._place(release_id, series_id, plan, f"{title} {label}")
-        chapters = [item for key in plan.chapters if (item := self._still_wanted(release_id, series_id, key))]
-        if not chapters:
-            target.unlink(missing_ok=True)
-            return set()
-        # The size is shared out, so that the series' total stays right.
-        share = max(1, size // len(chapters))
-        links = [{**link_to(target, share, 0, item), "volume": plan.volume or None, "whole_volume": 1} for item in chapters]
-        self.store.link_files(series_id, links)
+        async with self.downloader.save_lock:
+            target, size = await self._place(release_id, series_id, plan, f"{title} {label}")
+            chapters = [item for key in plan.chapters if (item := self._still_wanted(release_id, series_id, key))]
+            if not chapters:
+                target.unlink(missing_ok=True)
+                return set()
+            # The size is shared out, so that the series' total stays right.
+            share = max(1, size // len(chapters))
+            links = [{**link_to(target, share, 0, item), "volume": plan.volume or None, "whole_volume": 1} for item in chapters]
+            self.store.link_files(series_id, links)
         return {canonical_chapter_key(item["chapter_key"]) for item in chapters}
 
     async def _import_extra(self, release_id: int, series_id: int, plan: FilePlan) -> int:
@@ -684,12 +687,13 @@ class Releases:
         self._list_new(series_id, key, name)
         if not self._still_wanted(release_id, series_id, canonical_chapter_key(key)):
             return 0
-        target, size = await self._place(release_id, series_id, plan, f"{series.get('title')} {name}")
-        chapter = self._still_wanted(release_id, series_id, canonical_chapter_key(key))
-        if not chapter:
-            target.unlink(missing_ok=True)
-            return 0
-        return self.store.link_files(series_id, [link_to(target, size, plan.pages, chapter)])
+        async with self.downloader.save_lock:
+            target, size = await self._place(release_id, series_id, plan, f"{series.get('title')} {name}")
+            chapter = self._still_wanted(release_id, series_id, canonical_chapter_key(key))
+            if not chapter:
+                target.unlink(missing_ok=True)
+                return 0
+            return self.store.link_files(series_id, [link_to(target, size, plan.pages, chapter)])
 
     async def _place(self, release_id: int, series_id: int, plan: FilePlan, name: str) -> tuple[Path, int]:
         """Bring a whole file into the series folder under a name that is still free."""

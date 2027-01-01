@@ -105,7 +105,7 @@ on("click", {
     const ids = wantedList().map((chapter) => chapter.id);
     const answer = await confirmAction({
       title: `Download ${plural(ids.length, "chapter")}?`,
-      body: "Every chapter in this list goes into the queue. They download one at a time.",
+      body: "Every chapter in this list goes into the queue. Each site downloads one at a time.",
       action: "Download",
     });
     if (answer) await download(ids);

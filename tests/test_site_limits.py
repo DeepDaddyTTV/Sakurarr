@@ -99,7 +99,12 @@ def test_other_sites_continue_while_one_is_paused(library, monkeypatch, clock) -
         await asyncio.gather(main.downloader.download_pending(paused), main.downloader.download_pending(other))
 
     asyncio.run(run())
-    assert [("atsu.moe" in url) for url, _ in asked] == [True, False, False, False, True]
+    # The other site starts during the pause. The fake clock may run out while its files are saved.
+    assert [("atsu.moe" in url) for url, _ in asked[:2]] == [True, False]
+    assert asked[1][1] < asked[0][1] + 3600
+    atsu = [when for url, when in asked if "atsu.moe" in url]
+    assert len(atsu) == 2 and atsu[1] - atsu[0] >= 3600
+    assert statuses(paused) + statuses(other) == ["downloaded"] * 4
 
 
 def test_refused_page_image_also_pauses(library, monkeypatch, clock) -> None:  # noqa: F811

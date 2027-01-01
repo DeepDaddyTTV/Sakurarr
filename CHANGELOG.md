@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.19.0
+
+### Added
+
+- Sakurarr downloads from several sites at once, with one chapter at a time from each site and for each series. A slow, paused or spaced out site no longer holds up chapters from other sites. No site gets more requests at once than before.
+
+### Fixed
+
+- Two chapters that get the same file name are never saved over each other, also when one comes from a site and the other from a torrent or Usenet release.
+
 ## 2.18.2
 
 ### Fixed
