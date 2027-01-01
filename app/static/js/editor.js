@@ -257,6 +257,7 @@ export function formFolder(form) {
 
 // ---------- edit ----------
 
+const SEARCH_NAMES = { never: "never", backlogs: "big backlogs", failed: "failed chapters" };
 let editing = null;
 let poster = null;
 
@@ -275,8 +276,9 @@ export function openEditor(series) {
         ${field("Source", `<input name="source_url" type="url" value="${esc(series.source_url)}" placeholder="https://" data-change="editor-source" />`, "Decides the chapter list, and is used for new chapters.")}
         ${field("Backup sources", `<textarea name="backup_source_urls" rows="2" data-change="editor-backups" placeholder="One link per line">${esc(series.backup_source_urls.join("\n"))}</textarea>`, "Fill in missing chapters, or take over if the main source fails.")}
         <div>${field("Bulk downloads from", `<select name="bulk_source_url" data-change="editor-bulk">${bulkOptions(series.source_url, series.backup_source_urls, series.bulk_source_url || "")}</select>`, "One of the backup sources, used when more than 5 chapters are waiting. New chapters still come from the source above.")}<div data-bulk></div></div>
-        <div data-translator></div>
+        ${field("Torrents and Usenet", `<select name="release_search" ${series.local_only ? "disabled" : ""}>${options([["auto", `As in Settings (${SEARCH_NAMES[state.settings.release_search]})`], ["never", "Never search by itself"]], series.release_search)}</select>`, "Search releases on the series page always works.")}
         ${field("Library title", `<input name="title" required maxlength="120" value="${esc(series.title)}" data-input="editor-title" />`)}
+        <div data-translator></div>
         ${matchField(series, series.metadata_provider_override || "")}
         ${field("NSFW", `<select name="nsfw_choice">${options([["auto", `Automatic (${series.nsfw_detected ? "NSFW" : "not NSFW"})`], ["yes", "Always NSFW"], ["no", "Never NSFW"]], series.nsfw_choice)}</select>`, "Automatic follows the metadata match and the sites it comes from.")}
         ${namingField("naming_format", series.naming_format || "", `Default: ${state.settings.default_naming_format || ""}`)}
@@ -308,6 +310,7 @@ on("submit", {
       preferred_translator: values.preferred_translator?.value || "auto",
       poster_image_url: poster,
       nsfw_choice: values.nsfw_choice.value,
+      release_search: values.release_search.value,
       enabled: series.enabled,
       backfill_existing: series.backfill_existing,
       local_only: series.local_only && !source,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.20.0
+
+### Added
+
+- **Search by itself**, in Settings under Torrents and Usenet: Sakurarr can search for releases and download them without asking. Choose **For big backlogs, before the sites** or **Only for chapters the sites cannot deliver**. It is off until you choose one.
+- Only a release that is certain is downloaded: the exact title, known chapters, mostly chapters you are missing, and not larger than **Largest download**. The series page tells you about the others, and History says what was downloaded by itself.
+- If such a download fails or stands still for 24 hours, its chapters come from the sites again, and that release is not tried a second time.
+- **Torrents and Usenet**, in a series' Edit window, keeps Sakurarr from searching for that series by itself.
+
 ## 2.19.0
 
 ### Added

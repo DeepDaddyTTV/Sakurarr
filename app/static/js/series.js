@@ -62,7 +62,7 @@ export const seriesPage = {
   body() {
     const series = current();
     if (!series) return `<div class="bd">${empty("Series not found", "It may have been deleted.", '<a class="btn p" href="#/">Back to the library</a>')}</div>`;
-    return `${hero(series)}<div class="bd">${problem(series)}${loadedFor === series.id ? waits.sites.map(waitNote).join("") : ""}${looseFiles(series)}${chapterGroups(series)}</div>`;
+    return `${hero(series)}<div class="bd">${problem(series)}${loadedFor === series.id ? waits.sites.map(waitNote).join("") : ""}${releasesToCheck(series)}${looseFiles(series)}${chapterGroups(series)}</div>`;
   },
 };
 
@@ -143,6 +143,14 @@ function waitNote({ site, bulk, paused, refusals, count, next, last }) {
     ? `${reason} ${waiting} Next try in ${next}.`
     : `${waiting} ${count === 1 ? "It starts" : "The next one starts"} in ${next}${next === last ? "" : `, and the last in about ${last}`}.`;
   return `<div class="alert note" data-key="wait-${esc(site)}-${bulk}">${icon("history", { size: 20 })}<div><strong>${name} downloads are ${paused ? "paused" : "spaced out"}</strong><p>${text}</p></div><a class="btn" href="#/queue">Open queue</a></div>`;
+}
+
+function releasesToCheck(series) {
+  const found = series.releases_to_check;
+  if (!found || state.settings.release_search === "never") return "";
+  const source = siteName(series.source_url);
+  const one = found.count === 1;
+  return `<div class="alert note" data-key="releases">${icon("search", { size: 20 })}<div><strong>${plural(found.count, "release")} may fill ${plural(found.chapters, "missing chapter")}</strong><p>Sakurarr was not certain about ${one ? "it" : "them"}, so it downloaded nothing.${state.settings.release_search === "backlogs" && source ? ` The chapters come from ${esc(source)} for now.` : ""}</p></div><button class="btn" type="button" data-click="series-releases">${one ? "Look at it" : "Look at releases"}</button></div>`;
 }
 
 function looseFiles(series) {

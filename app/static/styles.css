@@ -98,6 +98,8 @@ hr { border: 0; height: 1px; background: var(--line); margin: 20px 0; }
 .svc { margin-bottom: 6px; padding: 14px 0 2px; border-top: 1px solid var(--line); }
 .svc .h { margin: 0 0 10px; font-size: 14px; }
 .svc .bulk-note { margin: -6px 0 16px; }
+.svc.auto { margin-top: 18px; }
+.svc.auto .sub { margin: 0 0 8px; }
 .two.even { grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); }
 .two.cards { gap: 20px; max-width: 1000px; align-items: start; }
 .cd { border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -597,6 +599,8 @@ a.chip:hover, button.chip:not(:disabled):hover { background: #2a2e38; text-decor
   .rel .off .fills { display: none; }
   .rel .off .go { text-align: left; }
   .alert { flex-wrap: wrap; }
+  .alert > div { flex-basis: calc(100% - 40px); }
+  .alert .btn { margin-left: 32px; }
 }
 
 /* ---------- menus that open from a button ---------- */

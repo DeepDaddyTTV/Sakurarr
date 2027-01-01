@@ -27,6 +27,7 @@ from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name, name_chapters
 from .library_import import LibraryImport
 from .reading_list_import import MAX_IMPORT_ENTRIES, NoTitlesFound, PROVIDERS, normalize_title_key, parse_reading_list
+from .auto_releases import AutoReleases
 from .release_clients import CATEGORY, QBittorrent, Sabnzbd, ServiceError, read_folder_map
 from .releases import Releases, test_client, test_prowlarr, test_service
 from .site_limits import SiteLimits, plain_duration
@@ -69,6 +70,8 @@ CHOICE_SETTINGS = {
     "rate_limited_downloads": ("no", "yes"),
     "download_gap_minutes": ("5", "15", "30", "60"),
     "release_after": ("keep", "remove"),
+    "release_search": ("never", "backlogs", "failed"),
+    "release_most_gb": ("10", "5", "25", "none"),
 }
 # Prowlarr and the download clients. Clearing an address clears the rest of that service.
 SERVICE_SETTINGS = {
@@ -199,6 +202,12 @@ releases = Releases(
     # For download clients that call their folder by another path, such as one on Windows.
     folder_map=read_folder_map(read_option("DOWNLOAD_FOLDERS")),
 )
+auto_releases = AutoReleases(
+    store,
+    releases,
+    setting=lambda name: choice_setting(name),
+    run_in_background=lambda work: run_in_background(work),
+)
 monitor_task: asyncio.Task[None] | None = None
 background_tasks: set[asyncio.Task[None]] = set()
 scan_progress: dict[str, Any] | None = None
@@ -321,6 +330,8 @@ class SeriesCreate(BaseModel):
     monitor: Literal["all", "new", "none"] | None = None
     local_only: bool = False
     nsfw_choice: Literal["auto", "yes", "no"] = "auto"
+    # Whether Sakurarr may look for releases by itself, as chosen in Settings.
+    release_search: Literal["auto", "never"] = "auto"
 
     @field_validator("source_url")
     @classmethod
@@ -470,6 +481,8 @@ class SettingsUpdate(ServiceSettings):
     rate_limited_downloads: Literal["no", "yes"] | None = None
     download_gap_minutes: Literal["5", "15", "30", "60"] | None = None
     release_after: Literal["keep", "remove"] | None = None
+    release_search: Literal["never", "backlogs", "failed"] | None = None
+    release_most_gb: Literal["5", "10", "25", "none"] | None = None
 
     @field_validator("default_metadata_provider")
     @classmethod
@@ -845,6 +858,7 @@ async def get_artwork_image(url: str) -> Response:
 
 @app.post("/api/settings")
 async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
+    mode_before = auto_releases.mode
     store.set_setting(
         "default_naming_format",
         " ".join(payload.default_naming_format.strip().split()),
@@ -859,6 +873,8 @@ async def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
     for name, value in payload.merged().items():
         store.set_setting(name, value)
     apply_download_pace()
+    if auto_releases.mode not in {"never", mode_before}:
+        run_in_background(auto_releases.look_for_all())
     releases.wake()
     return await get_settings()
 
@@ -1399,9 +1415,10 @@ async def create_series(payload: SeriesAdd) -> dict[str, Any]:
             apply_catalog_match(data, matches[0])
     series = store.create_series(data)
     series_id = int(series["id"])
-    run_in_background(
-        downloader.check_series(series_id, queue_found=None if download_now else False)
-    )
+    if download_now:
+        schedule_check(series_id, asked=True)
+    else:
+        run_in_background(downloader.check_series(series_id, queue_found=False))
     run_in_background(refresh_publication_info(series_id))
     return {"series": series}
 
@@ -1432,11 +1449,15 @@ async def update_series(series_id: int, payload: SeriesUpdate) -> dict[str, Any]
         data["nsfw_choice"] = existing["nsfw_choice"]
     if "bulk_source_url" not in payload.model_fields_set:
         data["bulk_source_url"] = existing["bulk_source_url"]
+    if "release_search" not in payload.model_fields_set:
+        data["release_search"] = existing["release_search"]
     data["bulk_source_url"] = backup_named(data["bulk_source_url"], data["backup_source_urls"])
     check_series_settings(data, existing)
     if monitor:
         store.apply_monitor_choice(series_id, monitor)
     series = store.update_series(series_id, data)
+    if data["release_search"] == "never":
+        store.save_release_search(series_id, None)
     if any(data.get(name) != existing.get(name) for name in ("metadata_provider", "metadata_id")):
         store.clear_publication_info(series_id)
         run_in_background(refresh_publication_info(series_id))
@@ -1766,7 +1787,7 @@ async def download_missing(series_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Add a supported source URL in Series Settings before scanning for missing chapters.")
     changed = store.mark_missing_pending(series_id)
     store.add_event(series_id, None, "info", f"Queued {changed} missing chapter(s).")
-    schedule_download(series_id)
+    run_in_background(download_after_releases(series_id, asked=True))
     return {"queued": changed}
 
 
@@ -2131,12 +2152,27 @@ def finish_background_task(task: asyncio.Task[None]) -> None:
         store.add_event(None, None, "error", f"Background work failed: {error or type(error).__name__}")
 
 
-def schedule_check(series_id: int) -> None:
-    run_in_background(downloader.check_series(series_id))
+def schedule_check(series_id: int, *, asked: bool = False) -> None:
+    async def work() -> None:
+        await downloader.check_series(series_id, force_download=False)
+        await download_after_releases(series_id, asked=asked)
+
+    run_in_background(work())
 
 
 def schedule_download(series_id: int) -> None:
-    run_in_background(downloader.download_pending(series_id))
+    run_in_background(download_queue(series_id))
+
+
+async def download_queue(series_id: int) -> None:
+    await downloader.download_pending(series_id)
+    await auto_releases.after_downloads(series_id)
+
+
+async def download_after_releases(series_id: int, *, asked: bool = False) -> None:
+    """Download a series' queue, after looking for a release if it is a big one."""
+    await auto_releases.before_downloads(series_id, asked=asked)
+    await download_queue(series_id)
 
 
 def finish_import(series_id: int) -> None:
@@ -2188,6 +2224,8 @@ async def monitor_loop() -> None:
         try:
             if library_import.is_due(datetime.now(timezone.utc)):
                 run_in_background(library_import.check())
+            if auto_releases.new_releases_due():
+                run_in_background(auto_releases.look_at_new())
             await run_daily_scan(datetime.now(SCAN_TIME_ZONE))
         except asyncio.CancelledError:
             raise
@@ -2235,7 +2273,7 @@ async def scan_all(series_list: list[dict[str, Any]]) -> None:
             series_id = int(series["id"])
             await downloader.check_series(series_id, force_download=False)
             # Download separately, so a long queue does not hold up the next scan.
-            schedule_download(series_id)
+            run_in_background(download_after_releases(series_id))
         scanned = {int(series["id"]) for series in series_list}
         for series in store.list_series():
             if int(series["id"]) not in scanned and int(series["id"]) != library_import.reading:

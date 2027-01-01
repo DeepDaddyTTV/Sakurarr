@@ -57,6 +57,11 @@ KEEP_SEARCH_SECONDS = 3600
 KINDS = {"torrent": "Torrent", "usenet": "Usenet"}
 # Files that come with a Usenet download and are worth nothing without it.
 LEFTOVERS = {".nfo", ".sfv", ".par2", ".srr", ".txt", ".url", ".nzb", ".jpg", ".jpeg", ".png"}
+DISCARDED = "Its download was removed from the queue."
+# An automatic download that gets nowhere for this long makes room for another way.
+STALLED_SECONDS = 24 * 3600
+# Time in which Sakurarr was not looking does not count.
+LONGEST_LOOK_SECONDS = 2 * SLOWEST_POLL_SECONDS
 NOT_KNOWN_YET = "the chapters in these volumes are not known yet"
 MISSING_STATUSES = {"pending", "failed", "skipped"}
 
@@ -107,6 +112,7 @@ class Releases:
         self._following = False
         self._look_again = asyncio.Event()
         self._out_of_sight: dict[int, int] = {}
+        self._looked_at: dict[int, float] = {}
 
     # ---------- the services ----------
 
@@ -158,16 +164,9 @@ class Releases:
         query = " ".join(query.split()) or str(series["title"])
         known, answers = await asyncio.gather(self._know(series), prowlarr.search(query))
         missing = self._missing(int(series["id"]))
-        found: dict[tuple[str, str, int], Found] = {}
-        for release in answers:
-            protocol, title = str(release.get("protocol") or ""), str(release.get("title") or "")
-            if protocol not in KINDS or not title or not self.client(protocol):
-                continue
-            contents = read_name(title, known, query)
-            if contents:
-                key = (title.casefold(), str(release.get("indexer")), int(release.get("size") or 0))
-                found.setdefault(key, Found(release, contents))
-        ranked = sorted(found.values(), key=lambda item: by_use(item, missing))
+        ranked = sorted(self._read(answers, known, query), key=lambda item: by_use(item, missing))
+        # The person is looking now, so the series page need not ask them to.
+        self.store.save_release_search(int(series["id"]), None)
         search_id = uuid4().hex
         self._forget_old_searches()
         self._searches[search_id] = Search(int(series["id"]), ranked)
@@ -181,6 +180,29 @@ class Releases:
             "results": results,
             "other_results": len(answers) - len(results),
         }
+
+    async def find(self, series: dict[str, Any], query: str) -> list[Found]:
+        """Search without a person who looks at the results."""
+        prowlarr = self.prowlarr()
+        if not prowlarr:
+            raise ServiceError("Add Prowlarr in Settings first.")
+        return await self.match(series, query, await prowlarr.search(query))
+
+    async def match(self, series: dict[str, Any], query: str, answers: list[dict[str, Any]]) -> list[Found]:
+        """The releases that are about a series."""
+        return self._read(answers, await self._know(series), query)
+
+    def _read(self, answers: list[dict[str, Any]], known: Known, query: str) -> list[Found]:
+        found: dict[tuple[str, str, int], Found] = {}
+        for release in answers:
+            protocol, title = str(release.get("protocol") or ""), str(release.get("title") or "")
+            if protocol not in KINDS or not title or not self.client(protocol):
+                continue
+            contents = read_name(title, known, query)
+            if contents:
+                key = (title.casefold(), str(release.get("indexer")), int(release.get("size") or 0))
+                found.setdefault(key, Found(release, contents))
+        return list(found.values())
 
     def _forget_old_searches(self) -> None:
         fresh = [(key, item) for key, item in self._searches.items() if monotonic() - item.made_at < KEEP_SEARCH_SECONDS]
@@ -218,11 +240,15 @@ class Releases:
         return {"files": files, "note": "" if files else "This torrent has no CBZ, ZIP or CBR files."}
 
     async def grab(self, series: dict[str, Any], search_id: str, index: int, fill_rest: bool) -> dict[str, Any]:
-        """Hand a release to its download client, and leave its chapters to it."""
-        series_id = int(series["id"])
-        found = self._result(series_id, search_id, index)
+        """Download the release a person chose."""
+        found = self._result(int(series["id"]), search_id, index)
         if found.contents.state == "unusable":
             raise ServiceError("This release cannot be used.")
+        return await self.start(series, found, fill_rest=fill_rest)
+
+    async def start(self, series: dict[str, Any], found: Found, *, fill_rest: bool, automatic: bool = False) -> dict[str, Any]:
+        """Hand a release to its download client, and leave its chapters to it."""
+        series_id = int(series["id"])
         title, protocol = str(found.release["title"]), str(found.release["protocol"])
         client = self.client(protocol)
         if not client:
@@ -247,10 +273,12 @@ class Releases:
                 "chapters": [key for key in contents.chapters if key in listed],
                 "fill_rest": fill_rest and not series.get("local_only"),
                 "confirm": contents.state == "unsure" and contents.reason != NOT_KNOWN_YET,
+                "automatic": automatic,
             },
         )
         self.store.reserve_chapters(series_id, release["chapters"])
-        self.store.add_event(series_id, None, "info", f"Sent {title} to {client.name}.")
+        if not automatic:
+            self.store.add_event(series_id, None, "info", f"Sent {title} to {client.name}.")
         # Without a known content, the rest is only known after the import.
         if release["fill_rest"] and contents.state == "sure":
             self._queue_rest(series_id)
@@ -287,7 +315,9 @@ class Releases:
         if release_id in self._importing:
             raise ServiceError("This download is being imported. Try again when it is done.")
         self.store.delete_release(release_id)
-        self._give_back(release, "Its download was removed from the queue.")
+        if release["automatic"]:
+            self.store.refuse_release(int(release["series_id"]), release["title"])
+        self._give_back(release, DISCARDED, to_sites=False)
         self.store.add_event(int(release["series_id"]), None, "info", f"Removed {release['title']} from the queue.")
         return await self._delete_download(release)
 
@@ -308,22 +338,42 @@ class Releases:
         for release in releases:
             await self._delete_download(release)
 
-    def _give_back(self, release: dict[str, Any], reason: str) -> None:
-        """List a release's chapters as missing again, except those another release brings."""
+    def _give_back(self, release: dict[str, Any], reason: str, *, to_sites: bool = True) -> None:
+        """List a release's chapters as missing again, except those another release brings.
+
+        Nobody chose an automatic release, so its chapters go on to the sites they came from.
+        """
         others = {
             key
             for item in self.store.list_releases()
             if item["series_id"] == release["series_id"] and item["id"] != release["id"] and item["state"] != "failed"
             for key in item["chapters"]
         }
-        self.store.give_back_chapters(int(release["series_id"]), set(release["chapters"]) - others, reason)
+        series_id = int(release["series_id"])
+        to_sites = to_sites and bool(release["automatic"])
+        if self.store.give_back_chapters(series_id, set(release["chapters"]) - others, reason, queue=to_sites) and to_sites:
+            self.schedule_download(series_id)
 
     def _fail(self, release: dict[str, Any], reason: str) -> None:
         if not self.store.get_release(int(release["id"])):
             return
         self.store.update_release(int(release["id"]), state="failed", note=reason)
+        if release["automatic"]:
+            self.store.refuse_release(int(release["series_id"]), release["title"])
         self._give_back(release, f"The download failed: {reason}")
         self.store.add_event(int(release["series_id"]), None, "error", f"{release['title']} failed: {reason}")
+
+    async def _give_up(self, release: dict[str, Any], reason: str) -> None:
+        """A download did not work out. One that Sakurarr started itself leaves the queue by itself as well."""
+        if not release["automatic"]:
+            self._fail(release, reason)
+            return
+        if self.store.delete_release(int(release["id"])):
+            series_id = int(release["series_id"])
+            self.store.refuse_release(series_id, release["title"])
+            self.store.add_event(series_id, None, "warning", f"{release['title']} failed: {reason} Its chapters come from the sites again.")
+            self._give_back(release, f"The download failed: {reason}")
+            await self._delete_download(release)
 
     async def try_again(self, release_id: int) -> None:
         release = self.store.get_release(release_id)
@@ -400,17 +450,31 @@ class Releases:
             self._out_of_sight[release_id] = self._out_of_sight.get(release_id, 0) + 1
             if self._out_of_sight[release_id] >= LOOKS_BEFORE_GONE:
                 self._out_of_sight.pop(release_id)
-                self._fail(release, f"It was removed from {client.name}.")
+                await self._give_up(release, f"It was removed from {client.name}.")
             return True
         self._out_of_sight.pop(release_id, None)
         if look.state == "failed":
-            self._fail(release, look.note)
+            await self._give_up(release, look.note)
         elif look.state == "downloading":
+            if release["automatic"] and self._stands_still(release, look):
+                await self._give_up(release, "It made no progress for 24 hours.")
+                return True
             self.store.update_release(release_id, state="downloading", progress=look.progress, note=look.note)
         elif self.store.get_release(release_id):
             self.store.update_release(release_id, state="importing", progress=1, note="Reading the files")
             self._start(release_id, self._import(release_id, look))
         return True
+
+    def _stands_still(self, release: dict[str, Any], look: ClientDownload) -> bool:
+        """Add up the time without progress, over restarts, and say whether it is enough."""
+        release_id, now = int(release["id"]), monotonic()
+        passed = min(now - self._looked_at.get(release_id, now), LONGEST_LOOK_SECONDS)
+        self._looked_at[release_id] = now
+        # A person who paused it has a reason.
+        is_moving = look.progress > release["progress"] or look.note.startswith("Paused")
+        idle = 0 if is_moving else release["idle_seconds"] + passed
+        self.store.update_release(release_id, idle_seconds=idle)
+        return idle >= STALLED_SECONDS
 
     async def _skip_known_files(self, client: QBittorrent, release: dict[str, Any]) -> None:
         """Leave out files of a torrent whose chapters are all in the library already."""

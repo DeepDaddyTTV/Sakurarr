@@ -361,6 +361,7 @@ function describe(event) {
   const color = event.level === "error" ? "red" : event.level === "warning" ? "amber" : "mute";
   const iconName = color === "mute" ? "system" : "warn";
   if (text.startsWith("Packaged")) return { label: "Downloaded", detail: "", iconName: "download", color: "green" };
+  if (text.startsWith("Downloaded by itself")) return { label: "Downloaded by itself", detail: rest("Downloaded by itself:"), iconName: "download", color: "purple" };
   if (text.startsWith("Downloading")) return { label: "Download started", detail: "", iconName: "download", color: "purple" };
   if (text.startsWith("Download failed")) return { label: "Download failed", detail: rest(`Download failed for ${event.chapter_title}:`), iconName, color };
   if (text.startsWith("Check failed")) return { label: "Check failed", detail: rest("Check failed:"), iconName, color };

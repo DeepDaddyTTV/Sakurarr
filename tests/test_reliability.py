@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.auto_releases import AutoReleases
 from app import main, scraper
 from app import store as store_module
 from app.downloader import MangaDownloader, source_chapter_set_conflicts
@@ -38,6 +39,8 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             schedule_download=lambda series_id: main.schedule_download(series_id),
         ),
     )
+    automatic = AutoReleases(database, main.releases, setting=main.choice_setting, run_in_background=main.run_in_background)
+    monkeypatch.setattr(main, "auto_releases", automatic)
     monkeypatch.setattr(main, "LIBRARY_ROOTS", [root])
     monkeypatch.setattr(main, "DATA_DIR", tmp_path / "data")
 

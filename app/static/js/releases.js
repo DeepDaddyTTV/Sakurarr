@@ -54,6 +54,8 @@ on("submit", {
       if (!form.isConnected) return;
       search = found;
       area.innerHTML = resultList();
+      // A note on the series page about these releases has done its job.
+      void refresh();
     } catch (error) {
       area.innerHTML = empty("The search did not work", error.message);
     }

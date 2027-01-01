@@ -275,6 +275,13 @@ class Store:
                     created_at TEXT NOT NULL
                 );
 
+                -- Releases that failed or were thrown away. Sakurarr does not choose them by itself again.
+                CREATE TABLE IF NOT EXISTS refused_releases (
+                    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    PRIMARY KEY (series_id, title)
+                );
+
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -289,6 +296,13 @@ class Store:
                 "TEXT NOT NULL DEFAULT '[]'",
             )
             self._ensure_column("series", "bulk_source_url", "TEXT")
+            # Whether Sakurarr may look for releases by itself: auto follows the setting, or never.
+            self._ensure_column("series", "release_search", "TEXT NOT NULL DEFAULT 'auto'")
+            self._ensure_column("series", "releases_searched_at", "TEXT")
+            # How many releases were found but not certain, and for how many missing chapters.
+            self._ensure_column("series", "releases_to_check", "TEXT")
+            self._ensure_column("releases", "automatic", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("releases", "idle_seconds", "REAL NOT NULL DEFAULT 0")
             # Where a queued chapter comes from after a person moved it to another site.
             self._ensure_column("chapters", "moved_url", "TEXT")
             self._conn.execute(
@@ -422,9 +436,9 @@ class Store:
                     poster_image_url, backup_source_urls, metadata_provider,
                     metadata_provider_override, metadata_id, metadata_title,
                     metadata_url, metadata_chapter_count, preferred_translator, local_only,
-                    reading_list_data, nsfw_choice, bulk_source_url
+                    reading_list_data, nsfw_choice, bulk_source_url, release_search
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload["title"],
@@ -448,6 +462,7 @@ class Store:
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
                     payload.get("nsfw_choice") or "auto",
                     payload.get("bulk_source_url") or None,
+                    payload.get("release_search") or "auto",
                 ),
             )
             series_id = int(cur.lastrowid)
@@ -480,7 +495,8 @@ class Store:
                     local_only = ?,
                     reading_list_data = ?,
                     nsfw_choice = ?,
-                    bulk_source_url = ?
+                    bulk_source_url = ?,
+                    release_search = ?
                 WHERE id = ?
                 """,
                 (
@@ -505,6 +521,7 @@ class Store:
                     json.dumps(payload.get("reading_list_data"), separators=(",", ":")) if payload.get("reading_list_data") else None,
                     payload.get("nsfw_choice") or "auto",
                     payload.get("bulk_source_url") or None,
+                    payload.get("release_search") or "auto",
                     series_id,
                 ),
             )
@@ -1305,8 +1322,8 @@ class Store:
         with self._lock, self._conn:
             cur = self._conn.execute(
                 """
-                INSERT INTO releases (series_id, title, label, protocol, indexer, client_id, size, chapters, fill_rest, confirm, created_at)
-                VALUES (:series_id, :title, :label, :protocol, :indexer, :client_id, :size, :chapters, :fill_rest, :confirm, :created_at)
+                INSERT INTO releases (series_id, title, label, protocol, indexer, client_id, size, chapters, fill_rest, confirm, automatic, created_at)
+                VALUES (:series_id, :title, :label, :protocol, :indexer, :client_id, :size, :chapters, :fill_rest, :confirm, :automatic, :created_at)
                 """,
                 {
                     **values,
@@ -1314,6 +1331,7 @@ class Store:
                     "chapters": json.dumps(values["chapters"]),
                     "fill_rest": 1 if values["fill_rest"] else 0,
                     "confirm": 1 if values["confirm"] else 0,
+                    "automatic": 1 if values["automatic"] else 0,
                     "created_at": utc_now(),
                 },
             )
@@ -1352,11 +1370,32 @@ class Store:
         keys = set(chapter_keys)
         return self._mark_release_chapters(series_id, keys, IN_RELEASE, "(status = 'pending' OR (monitored = 1 AND status IN ('failed', 'skipped')))")
 
-    def give_back_chapters(self, series_id: int, chapter_keys: Iterable[str], reason: str) -> int:
-        """List chapters as missing again after a release did not bring them."""
-        return self._mark_release_chapters(series_id, set(chapter_keys), reason, f"status = 'skipped' AND error = '{IN_RELEASE}'")
+    def give_back_chapters(self, series_id: int, chapter_keys: Iterable[str], reason: str, *, queue: bool = False) -> int:
+        """List chapters as missing again after a release did not bring them, or queue them for their site."""
+        condition = f"status = 'skipped' AND error = '{IN_RELEASE}'"
+        if queue:
+            return self._mark_release_chapters(series_id, set(chapter_keys), None, condition, status="pending")
+        return self._mark_release_chapters(series_id, set(chapter_keys), reason, condition)
 
-    def _mark_release_chapters(self, series_id: int, keys: set[str], error: str, condition: str) -> int:
+    def refuse_release(self, series_id: int, title: str) -> None:
+        """Never choose this release by itself again."""
+        with self._lock, self._conn:
+            if self._row_exists("series", series_id):
+                self._conn.execute("INSERT OR IGNORE INTO refused_releases (series_id, title) VALUES (?, ?)", (series_id, title.casefold()))
+
+    def refused_releases(self, series_id: int) -> set[str]:
+        with self._lock:
+            return {row["title"] for row in self._conn.execute("SELECT title FROM refused_releases WHERE series_id = ?", (series_id,))}
+
+    def save_release_search(self, series_id: int, to_check: dict[str, int] | None, *, searched: bool = False) -> None:
+        """Remember what an automatic search left for the person, and when it was."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE series SET releases_to_check = ?, releases_searched_at = COALESCE(?, releases_searched_at) WHERE id = ?",
+                (json.dumps(to_check) if to_check else None, utc_now() if searched else None, series_id),
+            )
+
+    def _mark_release_chapters(self, series_id: int, keys: set[str], error: str | None, condition: str, *, status: str = "skipped") -> int:
         changed = 0
         with self._lock, self._conn:
             rows = self._conn.execute(
@@ -1365,7 +1404,7 @@ class Store:
             for row in rows:
                 if canonical_chapter_key(row["chapter_key"]) in keys:
                     changed += self._conn.execute(
-                        "UPDATE chapters SET status = 'skipped', error = ? WHERE id = ?", (error, row["id"])
+                        "UPDATE chapters SET status = ?, error = ? WHERE id = ?", (status, error, row["id"])
                     ).rowcount
             if changed:
                 self._touch_chapters(series_id)
@@ -1573,9 +1612,9 @@ class Store:
                         metadata_id, metadata_title, metadata_url, metadata_chapter_count,
                         preferred_translator, local_only, reading_list_data,
                         publication_status, comic_type, nsfw, nsfw_choice,
-                        bulk_source_url
+                        bulk_source_url, release_search
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1607,6 +1646,7 @@ class Store:
                             1 if row["nsfw"] else 0,
                             row["nsfw_choice"],
                             row["bulk_source_url"],
+                            row["release_search"],
                         )
                         for row in snapshot["series"]
                     ],
@@ -1847,6 +1887,7 @@ class Store:
                     "publication_status": self._optional_compact_text(row.get("publication_status")),
                     "comic_type": self._optional_compact_text(row.get("comic_type")),
                     "nsfw": self._coerce_bool(row.get("nsfw", False), "Series nsfw"),
+                    "release_search": "never" if row.get("release_search") == "never" else "auto",
                     "nsfw_choice": row["nsfw_choice"] if row.get("nsfw_choice") in ("yes", "no") else "auto",
                 }
             )
@@ -2016,6 +2057,8 @@ class Store:
                 data["reading_list_data"] = json.loads(data["reading_list_data"])
             except (TypeError, json.JSONDecodeError):
                 data["reading_list_data"] = None
+        if data.get("releases_to_check"):
+            data["releases_to_check"] = json.loads(data["releases_to_check"])
         for key in (
             "enabled",
             "backfill_existing",
