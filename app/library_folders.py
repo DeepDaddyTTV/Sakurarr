@@ -15,6 +15,9 @@ from . import scraper
 from .store import canonical_chapter_key
 
 PAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+# Added to the name of every loose page in the work folder. That folder can be inside the library,
+# and a reader such as Kavita would list each picture there as a chapter.
+UNFINISHED = ".part"
 SEARCH_DEPTH = 4
 SYSTEM_FOLDERS = {"@eadir", "#recycle", "$recycle.bin", "system volume information", "lost+found"}
 

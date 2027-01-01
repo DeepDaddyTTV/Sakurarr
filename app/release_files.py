@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .library_folders import PAGE_SUFFIXES, _without_title, chapter_in_name, chapter_range
+from .library_folders import PAGE_SUFFIXES, UNFINISHED, _without_title, chapter_in_name, chapter_range
 from .release_names import CHAPTERS, VolumeMap, chapters_between, chapters_by_page, describe_range, natural_key, spaced, volumes_in
 
 ARCHIVES = {".cbz", ".zip", ".cbr", ".rar"}
@@ -62,9 +62,9 @@ class Comic:
                 return self._archive.read(name)
             if not self._folder:
                 self.scratch.mkdir(parents=True, exist_ok=True)
-                run_unpacker("-xf", str(self.path), "-C", str(self.scratch))
+                run_unpacker("-xf", str(self.path), "-C", str(self.scratch), "-s", f",[^/]$,~{UNFINISHED},")
                 self._folder = self.scratch
-            page = self._folder / name
+            page = self._folder / (name + UNFINISHED if self._folder == self.scratch else name)
             if page.is_symlink() or not page.resolve().is_relative_to(self._folder.resolve()):
                 raise UnreadableComic("This file holds links instead of pages.")
             return page.read_bytes()

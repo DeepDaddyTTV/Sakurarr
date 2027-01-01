@@ -16,7 +16,7 @@ from uuid import uuid4
 from . import scraper
 from .canonical_identity import canonical_chapter, comic_info
 from .downloader import MangaDownloader, describe_link, package_cbz, prepare_staging_dir, safe_component
-from .library_folders import extra_name
+from .library_folders import UNFINISHED, extra_name
 from .missing_files import is_on_disk
 from .release_clients import (
     CATEGORY,
@@ -702,7 +702,7 @@ class Releases:
                 extension = scraper.image_extension(content)
                 if not extension:
                     raise UnreadableComic(f"{Path(name).name} is not a picture.")
-                images.append(staging / f"{len(images) + 1:0{width}d}.{extension}")
+                images.append(staging / f"{len(images) + 1:0{width}d}.{extension}{UNFINISHED}")
                 images[-1].write_bytes(content)
             target = self.downloader._chapter_cbz_path(named_series, named_chapter, page_count=len(images))
             temporary = target.with_suffix(".cbz.tmp")
@@ -799,7 +799,7 @@ class Releases:
         with Comic(source, self._scratch(release_id) / "read") as comic:
             images = []
             for position, name in enumerate(comic.pages, start=1):
-                images.append(staging / f"{position:04d}{Path(name).suffix.lower()}")
+                images.append(staging / f"{position:04d}{Path(name).suffix.lower()}{UNFINISHED}")
                 images[-1].write_bytes(comic.read(name))
             package_cbz(target, images, b'<?xml version="1.0" encoding="utf-8"?><ComicInfo />')
 

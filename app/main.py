@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from .downloader import PAGE_SUFFIXES, MangaDownloader, render_naming_template, resolve_library_folder
+from .downloader import PAGE_SUFFIXES, MangaDownloader, hide_leftover_pages, render_naming_template, resolve_library_folder
 from . import auth, catalog, health, scraper
 from .library_folders import chapter_range, chapters_in_names, describe_numbers, extra_name, name_chapters
 from .library_import import LibraryImport
@@ -697,6 +697,7 @@ async def startup() -> None:
     apply_download_pace()
     releases.recover()
     resume_queue()
+    run_in_background(asyncio.to_thread(hide_leftover_pages, WORK_DIR))
     run_in_background(record_missing_file_sizes())
     run_in_background(refresh_publication_info())
     monitor_task = asyncio.create_task(monitor_loop())

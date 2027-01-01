@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.20.1
+
+### Fixed
+
+- Kavita and other readers no longer list the work folder as a series when it is inside the library. Pages of an unfinished chapter now have names that readers skip, and pages left from before are renamed at the next start. The finished files are the same as before.
+
 ## 2.20.0
 
 ### Added

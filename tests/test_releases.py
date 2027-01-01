@@ -13,6 +13,7 @@ import pytest
 
 from app import main, releases as releases_module
 from app.release_clients import ClientDownload, ReleaseFile, ServiceError, ServiceOffline, local_folder, magnet_hash, read_folder_map, torrent_files, torrent_hash
+from app.release_files import Comic
 from app.store import IN_RELEASE
 from app.volume_lists import VolumeList
 from test_reliability import JPEG, add_series, chapter, library, request  # noqa: F401
@@ -475,6 +476,21 @@ def test_archives_that_are_not_zip_files_are_unpacked(client: FakeClient, tmp_pa
     subprocess.run(["bsdtar", "--format=7zip", "-cf", str(archive), "-C", str(pages), "."], check=True)
     download(series_id, client)
     assert [by_key(series_id)[key]["page_count"] for key in "12"] == [3, 3]
+
+
+@pytest.mark.skipif(not shutil.which("bsdtar"), reason="bsdtar is not installed")
+@pytest.mark.parametrize("names", [["Chapter 1/01.jpg", "Chapter 1/02.PNG"], ["01.jpg", "02.PNG"]])
+def test_unpacked_pages_have_names_that_readers_skip(tmp_path: Path, names: list[str]) -> None:
+    pages, scratch = tmp_path / "pages", tmp_path / "scratch"
+    for name in names:
+        (pages / name).parent.mkdir(parents=True, exist_ok=True)
+        (pages / name).write_bytes(JPEG + name.encode())
+    archive = tmp_path / "Example.cbr"
+    subprocess.run(["bsdtar", "--format=7zip", "-cf", str(archive), "-C", str(pages), "."], check=True)
+    with Comic(archive, scratch) as comic_file:
+        assert [comic_file.read(name) for name in comic_file.pages] == [JPEG + name.encode() for name in names]
+        unpacked = [path.suffix for path in scratch.rglob("*") if path.is_file()]
+    assert unpacked == [".part", ".part"]
 
 
 # Download clients on Windows

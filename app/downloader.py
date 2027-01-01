@@ -21,6 +21,7 @@ from .canonical_identity import (
 )
 from .library_folders import (
     PAGE_SUFFIXES,
+    UNFINISHED,
     FileInfo,
     chapters_in_names,
     local_chapters,
@@ -1090,7 +1091,7 @@ class MangaDownloader:
                         raise ValueError(
                             f"Page {index} of {len(images)} is not an image (the site sent {kind})."
                         )
-                    image_path = staging_dir / f"{index:0{width}d}.{extension}"
+                    image_path = staging_dir / f"{index:0{width}d}.{extension}{UNFINISHED}"
                     await asyncio.to_thread(image_path.write_bytes, content)
                     image_paths.append(image_path)
                     self.page_progress[chapter_id] = (len(image_paths), len(images))
@@ -1306,12 +1307,26 @@ def prepare_staging_dir(staging_dir: Path) -> None:
     staging_dir.mkdir(parents=True, exist_ok=True)
 
 
+def hide_leftover_pages(work_dir: Path) -> int:
+    """Rename pages left by a version that saved them under names a reader opens. Returns how many."""
+    hidden = 0
+    for pattern in ("series-*/chapter-*", "release-*/pages", "release-*/read"):
+        for folder in work_dir.glob(pattern):
+            for page in [path for path in folder.rglob("*") if path.suffix.lower() in PAGE_SUFFIXES]:
+                try:
+                    page.rename(page.with_name(page.name + UNFINISHED))
+                    hidden += 1
+                except OSError:
+                    continue
+    return hidden
+
+
 def package_cbz(target: Path, image_paths: list[Path], metadata: bytes) -> int:
     """Write the archive and return its size. Images are already compressed, so store them."""
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
         for image_path in image_paths:
-            archive.write(image_path, image_path.name)
+            archive.write(image_path, image_path.name.removesuffix(UNFINISHED))
         archive.writestr("ComicInfo.xml", metadata)
     return target.stat().st_size
 

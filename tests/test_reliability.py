@@ -12,7 +12,7 @@ import pytest
 from app.auto_releases import AutoReleases
 from app import main, scraper
 from app import store as store_module
-from app.downloader import MangaDownloader, source_chapter_set_conflicts
+from app.downloader import MangaDownloader, hide_leftover_pages, source_chapter_set_conflicts
 from app.releases import Releases
 from app.store import Store
 
@@ -200,6 +200,35 @@ def test_same_named_chapters_do_not_overwrite_each_other(library: Path, naming_f
         with zipfile.ZipFile(item["cbz_path"]) as archive:
             assert item["source_url"].encode() in archive.read("001.jpg")
         assert item["file_size"] == Path(item["cbz_path"]).stat().st_size
+
+
+def test_readers_find_no_pages_in_the_work_folder(library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def fetch(url: str, **_: object) -> tuple[bytes, str]:
+        seen.extend(path.name for path in (tmp_path / "work").rglob("*") if path.is_file())
+        return JPEG, "image/jpeg"
+
+    monkeypatch.setattr(scraper, "fetch_bytes", fetch)
+    series_id = add_series()
+    main.store.upsert_chapters(series_id, [chapter(1)], "pending")
+    asyncio.run(main.downloader.download_pending(series_id))
+    assert seen == ["001.jpg.part"]
+    [saved] = main.store.list_chapters(series_id)
+    with zipfile.ZipFile(saved["cbz_path"]) as archive:
+        assert archive.namelist() == ["001.jpg", "002.jpg", "ComicInfo.xml"]
+
+
+def test_leftover_pages_are_hidden_and_kept(tmp_path: Path) -> None:
+    leftovers = ["series-1/chapter-2/039.webp", "release-3/pages/001.jpg", "release-3/read/Chapter 1/01.png"]
+    others = ["series-1/chapter-2/040.webp.part", "Some series/cover.jpg"]
+    for name in leftovers + others:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(JPEG)
+    assert hide_leftover_pages(tmp_path) == 3
+    assert hide_leftover_pages(tmp_path) == 0
+    found = {str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*") if path.is_file()}
+    assert found == {f"{name}.part" for name in leftovers} | set(others)
 
 
 def test_untracked_file_of_another_chapter_is_kept(library: Path) -> None:
