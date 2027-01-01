@@ -16,7 +16,7 @@ Three pages follow a chapter from missing to done, across the whole library.
 
 ## Queue
 
-**Queue** shows the chapter downloading now, with its pages, and the ones waiting. One chapter downloads at a time, and series take turns, so a long series does not hold up the others.
+**Queue** shows the chapters downloading now, with their pages, and the ones waiting. Each site and each series downloads one chapter at a time, and different sites download side by side. Series on the same site take turns, so a long series does not hold up the others.
 
 {% include shot.html name="queue" alt="Queue, with one chapter downloading at 14 of 27 pages and two waiting." %}
 
