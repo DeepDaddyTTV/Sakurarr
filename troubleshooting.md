@@ -47,6 +47,10 @@ If a drive was disconnected, connect it again. A scan changes nothing while a dr
 
 If only some files are gone, the next scan lists those chapters as **Missing** and gives the reason. They are not downloaded again on their own. Use **Download missing** on the series page, or the arrows beside one chapter. If a file comes back, the next check links it again, also under another name with the same chapter number.
 
+## Kavita lists the work folder as a series
+
+This happened before version 2.20.1 when `WORK_DIR` was inside the library: Kavita showed each page of an unfinished chapter as a chapter. Update Sakurarr, then scan the library in Kavita. The entry goes away by itself, and your files are not touched.
+
 ## The wrong chapters are listed
 
 The source may be a different series with a similar name.
