@@ -50,6 +50,32 @@ Tick **Get the chapters a release does not have** to download the others from th
 
 Many series, above all manhwa, are never released as volumes. If nothing is found, try another title, such as the Japanese one.
 
+## Let Sakurarr search by itself
+
+Sakurarr can search and download without asking. This is off until you turn it on.
+
+1. Open **Settings** and find **Search by itself**, at the end of **Torrents and Usenet**.
+2. Choose when Sakurarr searches:
+   - **For big backlogs, before the sites:** when a monitored series is missing more than 5 chapters. The sites bring what the release does not have.
+   - **Only for chapters the sites cannot deliver:** when a chapter has failed on every source.
+3. Choose the **Largest download**. Anything larger waits for you.
+4. Press **Save changes**. Sakurarr starts with the series you already have.
+
+It searches when you add a series or press **Download missing**, and the sites wait for that search for 2 minutes at most. After that it searches once a week for each series, and looks at the newest releases every 30 minutes.
+
+Only a release that is certain is downloaded:
+
+- The title is exactly the same, and it is known which chapters it holds.
+- For a big backlog, it brings more than 5 missing chapters, and at least half of its chapters are missing from your library.
+- It is not marked as a PDF, an EPUB or a novel.
+- A torrent has at least 2 seeders.
+
+Files you already have are never replaced. For other releases, the series page shows a note with a button to look at them. [History](wanted-and-queue.html) says what was downloaded by itself.
+
+If a download fails or stands still for 24 hours, its chapters come from the sites again. That release is not tried a second time.
+
+To leave out one series, open **Edit** and set **Torrents and Usenet** to **Never search by itself**.
+
 ## Follow the download
 
 The download appears in [Queue](wanted-and-queue.html#queue). When it is finished, Sakurarr imports it:

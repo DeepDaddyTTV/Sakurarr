@@ -42,6 +42,8 @@ Connects Prowlarr, qBittorrent and SABnzbd. See [Torrents and Usenet](releases.h
 
 - **Test all:** tries each connection with what is in the form, before you save it.
 - **After importing a torrent:** keep it, so it goes on seeding, or remove it and its files.
+- **Search and download without asking:** never, for big backlogs, or only for chapters the sites cannot deliver. See [Let Sakurarr search by itself](releases.html#let-sakurarr-search-by-itself).
+- **Largest download:** larger releases are not downloaded by themselves.
 
 ## Connect
 
